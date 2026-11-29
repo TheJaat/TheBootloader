@@ -134,6 +134,72 @@ static void MaskToField(uint32_t Mask, uint8_t *Size, uint8_t *Shift)
     *Size = n;
 }
 
+/* The screen's native resolution from its EDID (TheTaaJ K39): the first
+ * detailed timing, at byte 54 - its pixel clock (54-55; 0 if it is not
+ * a timing), active width (56, and the high four bits of 58) and height
+ * (59, and the high four of 61). 0 if there is none. */
+static int EdidNative(const uint8_t *Edid, uint32_t Size, uint32_t *Width, uint32_t *Height)
+{
+    static const uint8_t Header[8] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
+    if (!Edid || Size < 128) {
+        return 0;
+    }
+    for (int i = 0; i < 8; i++) {
+        if (Edid[i] != Header[i]) {
+            return 0;
+        }
+    }
+    if (Edid[54] == 0 && Edid[55] == 0) {
+        return 0;
+    }
+    *Width = Edid[56] | ((uint32_t)(Edid[58] & 0xF0) << 4);
+    *Height = Edid[59] | ((uint32_t)(Edid[61] & 0xF0) << 4);
+    return *Width && *Height;
+}
+
+/* The firmware's mode is often its own choice (OVMF: 1280x800), not the
+ * screen's. If the screen says its size, and a mode with a framebuffer
+ * has exactly that size, change to it: a flat panel shown at any other
+ * size is blurred by its own scaler, and TheTaaJ scales a screen of
+ * many pixels itself, sharp (K124). Otherwise the mode stays. */
+static void ChooseNativeMode(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop)
+{
+    EFI_GUID Active = EFI_EDID_ACTIVE_PROTOCOL_GUID;
+    EFI_GUID Discovered = EFI_EDID_DISCOVERED_PROTOCOL_GUID;
+    EFI_EDID_PROTOCOL *Edid = NULL;
+    uint32_t Width, Height;
+
+    if (EFI_ERROR(BS->LocateProtocol(&Active, NULL, (void **)&Edid))
+        && EFI_ERROR(BS->LocateProtocol(&Discovered, NULL, (void **)&Edid))) {
+        return;
+    }
+    if (!EdidNative(Edid->Edid, Edid->SizeOfEdid, &Width, &Height)) {
+        return;
+    }
+    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *Now = Gop->Mode->Info;
+    if (Now->HorizontalResolution == Width && Now->VerticalResolution == Height) {
+        return;
+    }
+    for (uint32_t Number = 0; Number < Gop->Mode->MaxMode; Number++) {
+        EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *Info;
+        UINTN Size;
+        if (EFI_ERROR(Gop->QueryMode(Gop, Number, &Size, &Info))) {
+            continue;
+        }
+        if (Info->HorizontalResolution == Width && Info->VerticalResolution == Height
+            && Info->PixelFormat != PixelBltOnly) {
+            if (!EFI_ERROR(Gop->SetMode(Gop, Number))) {
+                Print(L"TheTaaJ: the screen's own size, ");
+                PrintDecimal(Width);
+                Print(L"x");
+                PrintDecimal(Height);
+                Print(L"\r\n");
+            }
+            return;
+        }
+    }
+}
+
 static void FindFramebuffer(TaajFramebuffer_t *Fb)
 {
     EFI_GUID GopGuid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
@@ -142,6 +208,7 @@ static void FindFramebuffer(TaajFramebuffer_t *Fb)
     if (EFI_ERROR(BS->LocateProtocol(&GopGuid, NULL, (void **)&Gop)) || !Gop->Mode) {
         return;  /* no graphics: Address stays 0 */
     }
+    ChooseNativeMode(Gop);
     EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *Mode = Gop->Mode->Info;
 
     switch (Mode->PixelFormat) {

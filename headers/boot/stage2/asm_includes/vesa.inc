@@ -139,52 +139,29 @@ VesaFindBestSuitableMode:
 		cmp 	al, 0x20
 		jne 	.NextEntry
 
-		; Ok... The modes we are looking for are:
-		; 1920x1080
-		; 1600x900
-		; 1280x720
-		; 1024x768
+		; Which size (TheTaaJ K39, K124): the screen's own - its native
+		; resolution, the first detailed timing of its EDID (VesaReadEdid)
+		; - if the BIOS has a 32-bit mode of exactly that size; else
+		; 1024x768, as before. A flat panel shown any other size is
+		; blurred by its own scaler; TheTaaJ scales a screen of many
+		; pixels itself (gui::screen), sharp.
 		mov 	ax, word [VesaModeInfo + VbeModeStruct.ResolutionX]
 		mov 	bx, word [VesaModeInfo + VbeModeStruct.ResolutionY]
 
-		; Check 1024x768
-		cmp 	ax, 0x0400
-		jne .NextEntry
-		;jne 	.Check1280
-		cmp 	bx, 0x0300
-		jne .NextEntry
-		;jne 	.Check1280
-		jmp 	.ValidateEntry
+		cmp 	word [wEdidResX], 0
+		je 		.CheckFallback
+		cmp 	ax, word [wEdidResX]
+		jne 	.CheckFallback
+		cmp 	bx, word [wEdidResY]
+		jne 	.CheckFallback
+		mov 	word [wNativeVesaMode], cx
+		jmp 	.NextEntry
 
-		; Ok, so this is 1024x768
-		.Check1280:
-			cmp 	ax, 0x0500
-			jne 	.Check1600
-			cmp 	bx, 0x02D0
-			jne 	.Check1600
-			jmp 	.ValidateEntry
-
-		.Check1600:
-			cmp 	ax, 0x0640
-			jne 	.Check1920
-			cmp 	bx, 0x0384
-			jne 	.Check1920
-			jmp 	.ValidateEntry
-
-		.Check1920:
-			cmp 	ax, 0x0780
+		.CheckFallback:
+			cmp 	ax, 0x0400
 			jne 	.NextEntry
-			cmp 	bx, 0x0438
+			cmp 	bx, 0x0300
 			jne 	.NextEntry
-
-		.ValidateEntry:
-			; Check if we have better stored
-			cmp 	ax, word [wCurrentResX]
-			jbe 	.NextEntry
-			cmp 	bx, word [wCurrentResY]
-			jbe 	.NextEntry
-
-			; Save
 			mov 	word [wCurrentResX], ax
 			mov 	word [wCurrentResY], bx
 			mov 	word [wOptimizedVesaMode], cx
@@ -195,9 +172,67 @@ VesaFindBestSuitableMode:
 			jmp 	.cLoop
 
 	.Done:
+		; The screen's own size, if a mode has it, wins.
+		cmp 	word [wNativeVesaMode], 0
+		je 		.Return
+		mov 	ax, word [wNativeVesaMode]
+		mov 	word [wOptimizedVesaMode], ax
+		mov 	ax, word [wEdidResX]
+		mov 	word [wCurrentResX], ax
+		mov 	ax, word [wEdidResY]
+		mov 	word [wCurrentResY], ax
+
+	.Return:
 		; Return
 		popad
 		ret
+
+; **************************
+; VesaReadEdid (TheTaaJ K39): the screen's EDID, through VBE/DDC
+; (INT 10h, AX 4F15h, BL 01h: block 0, 128 bytes), and from it the
+; native resolution - the first detailed timing, at byte 54: its pixel
+; clock (54-55, 0 if it is not a timing), its active width (56, and
+; the high four bits of 58) and height (59, and the high four of 61).
+; Leaves wEdidResX/Y at 0 if there is no EDID, or no timing in it.
+; **************************
+VesaReadEdid:
+	pushad
+	push 	es
+	xor 	ax, ax
+	mov 	es, ax
+	mov 	ax, 0x4F15
+	mov 	bl, 0x01
+	xor 	cx, cx
+	xor 	dx, dx
+	mov 	di, EdidBlock
+	int 	0x10
+	cmp 	ax, 0x004F
+	jne 	.Done
+	; The header: 00 FF FF FF FF FF FF 00.
+	cmp 	dword [EdidBlock], 0xFFFFFF00
+	jne 	.Done
+	cmp 	dword [EdidBlock + 4], 0x00FFFFFF
+	jne 	.Done
+	cmp 	word [EdidBlock + 54], 0
+	je 		.Done
+	movzx 	ax, byte [EdidBlock + 58]
+	shr 	ax, 4
+	shl 	ax, 8
+	mov 	al, byte [EdidBlock + 56]
+	movzx 	bx, byte [EdidBlock + 61]
+	shr 	bx, 4
+	shl 	bx, 8
+	mov 	bl, byte [EdidBlock + 59]
+	test 	ax, ax
+	jz 		.Done
+	test 	bx, bx
+	jz 		.Done
+	mov 	word [wEdidResX], ax
+	mov 	word [wEdidResY], bx
+	.Done:
+	pop 	es
+	popad
+	ret
 
 ; **************************
 ; VesaFinish
@@ -246,6 +281,9 @@ VesaSetup:
 	test 	eax, eax
 	jne 	.Fail
 
+	; The screen's own size, if it says (TheTaaJ K39)
+	call 	VesaReadEdid
+
 	; Now parse list. ModeListPtr is a far pointer, segment:offset
 	; (segment in the high word). SeaBIOS (QEMU) puts the list inside
 	; our own buffer, in segment 0, so reading it as an offset in
@@ -279,6 +317,11 @@ VesaSetup:
 	call 	PrintWordNumber
 	mov 	esi, szVesaModeEnd
 	call 	PrintString16BIOS
+	cmp 	word [wNativeVesaMode], 0
+	je 		.NotNative
+	mov 	esi, szVesaNative
+	call 	PrintString16BIOS
+	.NotNative:
 
 	; Reload structure
 	xor 	ecx, ecx
@@ -315,11 +358,18 @@ szVesaSetup 					db 		"Retrieving Optimal Video Modes: ", 0x00
 szVesaModeSpace					db 		" [", 0x00
 szVesaModeSeperator				db 		"x", 0x00
 szVesaModeEnd					db 		"]", 0x00
+szVesaNative					db 		" the screen's own", 0x00
 
 ; Etc
 wOptimizedVesaMode 				dw 		0
 wCurrentResX					dw 		0
 wCurrentResY 					dw 		0
+; The screen's own size, from its EDID (0: not known), and the mode
+; that has it (0: none).
+wEdidResX						dw 		0
+wEdidResY						dw 		0
+wNativeVesaMode					dw 		0
+EdidBlock						times 	128 db 0
 
 ; ****************************
 ; VBE Structures

@@ -292,12 +292,29 @@ typedef struct {
     UINTN    FrameBufferSize;
 } EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE;
 
-typedef struct {
-    void *QueryMode;
-    void *SetMode;
+typedef struct EFI_GRAPHICS_OUTPUT_PROTOCOL EFI_GRAPHICS_OUTPUT_PROTOCOL;
+struct EFI_GRAPHICS_OUTPUT_PROTOCOL {
+    /* A mode's size and format, without changing to it; the information
+     * is the firmware's pool memory (left: the loader is about to exit
+     * boot services). */
+    EFI_STATUS (EFIAPI *QueryMode)(EFI_GRAPHICS_OUTPUT_PROTOCOL *This, uint32_t ModeNumber,
+                                   UINTN *SizeOfInfo, EFI_GRAPHICS_OUTPUT_MODE_INFORMATION **Info);
+    EFI_STATUS (EFIAPI *SetMode)(EFI_GRAPHICS_OUTPUT_PROTOCOL *This, uint32_t ModeNumber);
     void *Blt;
     EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *Mode;
-} EFI_GRAPHICS_OUTPUT_PROTOCOL;
+};
+
+/* The screen's EDID (TheTaaJ K39): what the firmware is using now, and
+ * what the screen said. Both are the same structure. */
+#define EFI_EDID_ACTIVE_PROTOCOL_GUID \
+    { 0xBD8C1056, 0x9F36, 0x44EC, { 0x92, 0xA8, 0xA6, 0x33, 0x7F, 0x81, 0x79, 0x86 } }
+#define EFI_EDID_DISCOVERED_PROTOCOL_GUID \
+    { 0x1C0C34F6, 0xD380, 0x41FA, { 0xA0, 0x49, 0x8A, 0xD0, 0x6C, 0x1A, 0x66, 0xAA } }
+
+typedef struct {
+    uint32_t SizeOfEdid;
+    uint8_t *Edid;
+} EFI_EDID_PROTOCOL;
 
 /* ACPI's root pointer is one of the configuration tables. 2.0 (with a
  * 64-bit XSDT) is preferred; 1.0 is the fallback on very old firmware. */
