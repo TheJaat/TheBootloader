@@ -30,6 +30,7 @@
 #include "common.h"
 #include "elf64.h"
 #include "taajboot.h"
+#include "menu.h"
 
 #define KERNEL_PATH         L"\\kernel\\kernel.elf"
 #define LOADER_NAME         "TheTaaJBoot"   /* the kernel adds "(UEFI)" from BootMethod */
@@ -410,11 +411,36 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
 
     Print(L"\r\nTheTaaJBoot (UEFI)\r\n");
 
+    /* 0: which kernel, with what command line - the menu's, if the ESP
+     * has one (K133); else the one kernel, with none. */
+    static MenuEntry Entries[MENU_ENTRIES];
+    const CHAR16 *KernelPath = KERNEL_PATH;
+    const char *CommandLine = "";
+    void *Menu;
+    UINTN MenuSize;
+    if (!EFI_ERROR(ReadFile(MENU_PATH, &Menu, &MenuSize))) {
+        int Timeout = 3;
+        int Count = MenuParse((const char *)Menu, MenuSize, Entries, &Timeout);
+        BS->FreePool(Menu);
+        if (Count > 0) {
+            int Chosen = MenuChoose(Entries, Count, Timeout);
+            KernelPath = Entries[Chosen].Path;
+            CommandLine = Entries[Chosen].CommandLine;
+            Print(L"  booting ");
+            PrintAscii(Entries[Chosen].Name);
+            Print(L"\r\n");
+        }
+    }
+
     /* 1-2: the kernel. */
     void *File;
     UINTN FileSize;
-    Status = ReadFile(KERNEL_PATH, &File, &FileSize);
-    if (EFI_ERROR(Status)) FAIL(L"cannot read " KERNEL_PATH, Status);
+    Status = ReadFile(KernelPath, &File, &FileSize);
+    if (EFI_ERROR(Status)) {
+        Print(L"cannot read ");
+        Print(KernelPath);
+        FAIL(L"", Status);
+    }
 
     /* The handoff block: boot info, loader name and both memory maps, in
      * one allocation below 4 GiB (the kernel reads it through the
@@ -428,7 +454,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
 
     const UINTN InfoBytes = 256;  /* TaajBootInfo_t, padded */
     const UINTN NameBytes = 64;
-    UINTN HandoffBytes = InfoBytes + NameBytes + RegionCapacity * sizeof(TaajMemoryRegion_t) + MapCapacity;
+    const UINTN LineBytes = sizeof Entries[0].CommandLine;
+    UINTN HandoffBytes = InfoBytes + NameBytes + LineBytes + RegionCapacity * sizeof(TaajMemoryRegion_t) + MapCapacity;
     UINTN HandoffPages = (HandoffBytes + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE;
     EFI_PHYSICAL_ADDRESS Handoff = FOUR_GIB - 1;
     Status = BS->AllocatePages(AllocateMaxAddress, EfiLoaderData, HandoffPages, &Handoff);
@@ -437,7 +464,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
 
     TaajBootInfo_t *Info = (TaajBootInfo_t *)(uintptr_t)Handoff;
     char *Name = (char *)(uintptr_t)(Handoff + InfoBytes);
-    TaajMemoryRegion_t *Regions = (TaajMemoryRegion_t *)(uintptr_t)(Handoff + InfoBytes + NameBytes);
+    char *Line = (char *)(uintptr_t)(Handoff + InfoBytes + NameBytes);
+    TaajMemoryRegion_t *Regions = (TaajMemoryRegion_t *)(uintptr_t)(Handoff + InfoBytes + NameBytes + LineBytes);
     uint8_t *EfiMap = (uint8_t *)(Regions + RegionCapacity);
 
     uint64_t Entry;
@@ -454,6 +482,12 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     FindFramebuffer(&Info->Framebuffer);
     memcpy(Name, LOADER_NAME, sizeof(LOADER_NAME));
     Info->LoaderName = (uint64_t)(uintptr_t)Name;
+    if (CommandLine[0]) {
+        UINTN N = 0;
+        while (CommandLine[N] && N + 1 < LineBytes) { Line[N] = CommandLine[N]; N++; }
+        Line[N] = 0;
+        Info->CommandLine = (uint64_t)(uintptr_t)Line;
+    }
 
     /* 4: page tables, sized to cover all of RAM. */
     MapSize = MapCapacity;
