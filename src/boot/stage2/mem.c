@@ -62,6 +62,15 @@ void *memcpyb(void *dest, const void *src, size_t n) {
 	return dest;
 }
 
+/* memset: what a compiler calls on its own to zero a local array or
+ * struct - clang does at -O0 where gcc wrote a loop (TheTaaJ J23: stage2
+ * built with clang --target=i686-elf). The standard's signature, since
+ * the compiler assumes it. */
+void *memset(void *dest, int c, size_t n) {
+	fill(dest, (unsigned char)c, n);
+	return dest;
+}
+
 /* memsetb: `n` bytes of `dest` set to `c`. */
 void *memsetb(void *dest, int c, int n) {
 	if (n > 0) {

@@ -8,7 +8,7 @@
 
 typedef struct {
     unsigned int root_dir_sector;
-    unsigned int root_dir_size
+    unsigned int root_dir_size;
 } iso9660_fs_t;
 
 int iso9660_mount();

@@ -8,7 +8,20 @@ export PATH := $(abspath $(TOOLCHAIN_DIR))/bin:$(PATH)
 # Compiler and tools
 ASM = nasm
 LD = i686-elf-ld #x86_64-ld #ld
-CC = i686-elf-gcc #x86_64-elf-gcc #gcc
+
+# stage2's C: clang for an i686 target by default (TheTaaJ J23), so a
+# machine needs no i686-elf cross compiler to build the BIOS loader.
+# BOOT_CC=gcc builds it with i686-elf-gcc, as before. Clang's i686-elf
+# would use SSE, MMX and x87 registers if let: nothing has set them up
+# in the loader (CR0, CR4), so it is told not to.
+BOOT_CC ?= clang
+ifeq ($(BOOT_CC),gcc)
+CC = i686-elf-gcc
+BOOT_CC_FLAGS =
+else
+CC = clang
+BOOT_CC_FLAGS = --target=i686-elf -march=i686 -mno-mmx -mno-sse -mno-sse2 -mno-80387
+endif
 
 # Flags
 STAGE1_ASFLAGS = -f bin
@@ -19,7 +32,7 @@ LDFLAGS = -m elf_i386
 ARCH = 32
 
 # GCC
-GCC_FLAGS = -m32 -fno-pie -ffreestanding -nostdlib
+GCC_FLAGS = $(BOOT_CC_FLAGS) -m32 -fno-pie -ffreestanding -nostdlib
 
 ## Header includes
 # Common
