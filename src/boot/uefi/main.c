@@ -31,6 +31,7 @@
 #include "elf64.h"
 #include "taajboot.h"
 #include "menu.h"
+#include "ab.h"
 
 #define KERNEL_PATH         L"\\kernel\\kernel.elf"
 #define LOADER_NAME         "TheTaaJBoot"   /* the kernel adds "(UEFI)" from BootMethod */
@@ -412,10 +413,24 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     Print(L"\r\nTheTaaJBoot (UEFI)\r\n");
 
     /* 0: which kernel, with what command line - the menu's, if the ESP
-     * has one (K133); else the one kernel, with none. */
+     * has one (K133); else the one kernel, with none. The default kernel
+     * is A/B's choice (K132, ab.h) if the ESP has a boot.state. */
     static MenuEntry Entries[MENU_ENTRIES];
-    const CHAR16 *KernelPath = KERNEL_PATH;
+    AbState Ab;
+    int HaveAb = 0;
+    void *StateText;
+    UINTN StateSize;
+    if (!EFI_ERROR(ReadFile(AB_STATE_PATH, &StateText, &StateSize))) {
+        HaveAb = AbParse((const char *)StateText, StateSize, &Ab);
+        BS->FreePool(StateText);
+        if (!HaveAb) Print(L"  \\kernel\\boot.state is not one this loader reads: booting \\kernel\\kernel.elf\r\n");
+    }
+    char Slot = HaveAb ? (Ab.Try != '-' && Ab.Left > 0 ? Ab.Try : Ab.Good) : 0;
+    const CHAR16 *DefaultPath = HaveAb ? AbPath(Slot) : KERNEL_PATH;
+
+    const CHAR16 *KernelPath = DefaultPath;
     const char *CommandLine = "";
+    int Default = 1;
     void *Menu;
     UINTN MenuSize;
     if (!EFI_ERROR(ReadFile(MENU_PATH, &Menu, &MenuSize))) {
@@ -424,12 +439,66 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         BS->FreePool(Menu);
         if (Count > 0) {
             int Chosen = MenuChoose(Entries, Count, Timeout);
-            KernelPath = Entries[Chosen].Path;
+            const CHAR16 *Path = Entries[Chosen].Path;
+            const CHAR16 *Word = L"default";
+            UINTN N = 0;
+            while (Path[N] && Path[N] == Word[N]) N++;
+            Default = Path[N] == 0 && Word[N] == 0;
+            KernelPath = Default ? DefaultPath : Path;
             CommandLine = Entries[Chosen].CommandLine;
             Print(L"  booting ");
             PrintAscii(Entries[Chosen].Name);
             Print(L"\r\n");
         }
+    }
+
+    /* A/B (K132): only when the default kernel boots does the state
+     * move on - a kernel chosen by its file name is not a try. */
+    static char WithSlot[sizeof Entries[0].CommandLine];
+    if (HaveAb && Default) {
+        char Text[AB_STATE_SIZE];
+        if (Ab.Try != '-' && Ab.Left > 0) {
+            /* A try taken off before the kernel runs: one that hangs or
+             * resets the machine is not tried again and again. If that
+             * cannot be written, the try is not made at all. */
+            AbState Next = Ab;
+            Next.Left--;
+            AbFormat(&Next, Text);
+            if (EFI_ERROR(WriteFileStart(AB_STATE_PATH, Text, sizeof Text))) {
+                Print(L"  cannot write boot.state: not trying the new kernel\r\n");
+                Slot = Ab.Good;
+                KernelPath = AbPath(Slot);
+            } else {
+                Print(L"  trying kernel ");
+                CHAR16 Name[] = { (CHAR16)(Slot - 'a' + 'A'), 0 };
+                Print(Name);
+                Print(L" (it boots this once unless marked good)\r\n");
+            }
+        } else if (Ab.Try != '-') {
+            /* Tried, and never marked good: back to the good one. */
+            CHAR16 Tried[] = { (CHAR16)(Ab.Try - 'a' + 'A'), 0 };
+            CHAR16 Good[] = { (CHAR16)(Ab.Good - 'a' + 'A'), 0 };
+            Print(L"  kernel ");
+            Print(Tried);
+            Print(L" was tried and not marked good: booting kernel ");
+            Print(Good);
+            Print(L"\r\n");
+            AbState Next = Ab;
+            Next.Try = '-';
+            Next.Left = 0;
+            AbFormat(&Next, Text);
+            if (EFI_ERROR(WriteFileStart(AB_STATE_PATH, Text, sizeof Text)))
+                Print(L"  cannot write boot.state\r\n");
+        }
+        /* "slot=a" or "slot=b" after the entry's own command line. */
+        UINTN N = 0;
+        while (CommandLine[N] && N + 8 < sizeof WithSlot) { WithSlot[N] = CommandLine[N]; N++; }
+        if (N > 0) WithSlot[N++] = ' ';
+        const char *Word = "slot=";
+        for (UINTN K = 0; Word[K]; K++) WithSlot[N++] = Word[K];
+        WithSlot[N++] = Slot;
+        WithSlot[N] = 0;
+        CommandLine = WithSlot;
     }
 
     /* 1-2: the kernel. */

@@ -13,7 +13,16 @@
  *     entry Recovery | \kernel\kernel.elf | recovery
  *
  * A line is at most 255 bytes; names over 47 bytes, paths over 95 and
- * command lines over 127 are cut. At most MENU_ENTRIES entries. */
+ * command lines over 127 are cut. At most MENU_ENTRIES entries.
+ *
+ * The kernel "default" is the one A/B picks (K132, ab.h): the good
+ * kernel, or the one being tried - \kernel\kernel.elf with no
+ * boot.state.
+ *
+ * "e" at the menu edits an entry's command line before it boots (K133):
+ * the entry's number, then the line - typed keys added, Backspace takes
+ * the last off, Enter boots it. Nothing is saved: the next boot has the
+ * file's line again. */
 
 #ifndef TAAJ_MENU_H
 #define TAAJ_MENU_H
@@ -105,8 +114,43 @@ static void PrintAscii(const char *Text)
     Print(Wide);
 }
 
+/* A key, waiting for one. */
+static EFI_INPUT_KEY MenuKey(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *In)
+{
+    EFI_INPUT_KEY Key;
+    while (!In || EFI_ERROR(In->ReadKeyStroke(In, &Key))) BS->Stall(10000);
+    return Key;
+}
+
+/* Edits an entry's command line (K133): keys typed are added to it,
+ * Backspace takes the last off, Enter ends. */
+static void MenuEdit(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *In, MenuEntry *E)
+{
+    UINTN N = 0;
+    while (E->CommandLine[N]) N++;
+    Print(L"  command line: ");
+    PrintAscii(E->CommandLine);
+    for (;;) {
+        EFI_INPUT_KEY Key = MenuKey(In);
+        CHAR16 C = Key.UnicodeChar;
+        if (C == L'\r' || C == L'\n') break;
+        if (C == 8) {
+            if (N > 0) {
+                E->CommandLine[--N] = 0;
+                Print(L"\b \b");
+            }
+        } else if (C >= 0x20 && C < 0x7F && N + 1 < sizeof E->CommandLine) {
+            E->CommandLine[N++] = (char)C;
+            E->CommandLine[N] = 0;
+            CHAR16 Echo[] = { C, 0 };
+            Print(Echo);
+        }
+    }
+    Print(L"\r\n");
+}
+
 /* Lists the entries and waits for a choice: its index. */
-static int MenuChoose(const MenuEntry *Entries, int Count, int Timeout)
+static int MenuChoose(MenuEntry *Entries, int Count, int Timeout)
 {
     EFI_SIMPLE_TEXT_INPUT_PROTOCOL *In = (EFI_SIMPLE_TEXT_INPUT_PROTOCOL *)ST->ConIn;
     Print(L"\r\n");
@@ -125,7 +169,7 @@ static int MenuChoose(const MenuEntry *Entries, int Count, int Timeout)
     Print(L"Choose 1-");
     CHAR16 Last[] = { (CHAR16)(L'0' + Count), 0 };
     Print(Last);
-    Print(L", Enter for 1; 1 boots in ");
+    Print(L", Enter for 1, e to edit one; 1 boots in ");
     PrintDecimal((uint64_t)Timeout);
     Print(L" s\r\n");
     /* Tenths of a second; -1: a key stopped the countdown. */
@@ -136,6 +180,18 @@ static int MenuChoose(const MenuEntry *Entries, int Count, int Timeout)
             CHAR16 C = Key.UnicodeChar;
             if (C >= L'1' && C < (CHAR16)(L'1' + Count)) return (int)(C - L'1');
             if (C == L'\r' || C == L'\n') return 0;
+            if (C == L'e') {
+                Print(L"Edit which? 1-");
+                Print(Last);
+                Print(L"\r\n");
+                for (;;) {
+                    CHAR16 Which = MenuKey(In).UnicodeChar;
+                    if (Which >= L'1' && Which < (CHAR16)(L'1' + Count)) {
+                        MenuEdit(In, &Entries[Which - L'1']);
+                        return (int)(Which - L'1');
+                    }
+                }
+            }
             Left = -1;
             continue;
         }

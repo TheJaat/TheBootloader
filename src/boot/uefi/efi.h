@@ -240,15 +240,16 @@ struct _EFI_FILE_PROTOCOL {
     EFI_STATUS (EFIAPI *Close)(EFI_FILE_PROTOCOL *This);
     void *Delete;
     EFI_STATUS (EFIAPI *Read)(EFI_FILE_PROTOCOL *This, UINTN *BufferSize, void *Buffer);
-    void *Write;
+    EFI_STATUS (EFIAPI *Write)(EFI_FILE_PROTOCOL *This, UINTN *BufferSize, void *Buffer);
     EFI_STATUS (EFIAPI *GetPosition)(EFI_FILE_PROTOCOL *This, uint64_t *Position);
     EFI_STATUS (EFIAPI *SetPosition)(EFI_FILE_PROTOCOL *This, uint64_t Position);
     void *GetInfo;
     void *SetInfo;
-    void *Flush;
+    EFI_STATUS (EFIAPI *Flush)(EFI_FILE_PROTOCOL *This);
 };
 
-#define EFI_FILE_MODE_READ 0x0000000000000001ULL
+#define EFI_FILE_MODE_READ  0x0000000000000001ULL
+#define EFI_FILE_MODE_WRITE 0x0000000000000002ULL
 
 typedef struct _EFI_SIMPLE_FILE_SYSTEM_PROTOCOL EFI_SIMPLE_FILE_SYSTEM_PROTOCOL;
 struct _EFI_SIMPLE_FILE_SYSTEM_PROTOCOL {
