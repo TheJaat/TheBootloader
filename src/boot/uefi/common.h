@@ -132,35 +132,4 @@ static EFI_STATUS ReadFile(const CHAR16 *Path, void **Buffer, UINTN *Size)
     return Status;
 }
 
-/* Writes `Size` bytes over the start of the file at `Path`, which must
- * be there already (TheTaaJ K132: \kernel\boot.state, the A/B state,
- * always the same size - so the firmware's FAT driver rewrites its one
- * cluster in place and allocates nothing). Flushed before it returns. */
-static EFI_STATUS WriteFileStart(const CHAR16 *Path, const void *Data, UINTN Size)
-{
-    EFI_GUID LoadedImageGuid = EFI_LOADED_IMAGE_PROTOCOL_GUID;
-    EFI_GUID FileSystemGuid  = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
-    EFI_LOADED_IMAGE_PROTOCOL *Loaded;
-    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *FileSystem;
-    EFI_FILE_PROTOCOL *Root, *File;
-    EFI_STATUS Status;
-
-    Status = BS->HandleProtocol(Image, &LoadedImageGuid, (void **)&Loaded);
-    if (EFI_ERROR(Status)) return Status;
-    Status = BS->HandleProtocol(Loaded->DeviceHandle, &FileSystemGuid, (void **)&FileSystem);
-    if (EFI_ERROR(Status)) return Status;
-    Status = FileSystem->OpenVolume(FileSystem, &Root);
-    if (EFI_ERROR(Status)) return Status;
-    Status = Root->Open(Root, &File, (CHAR16 *)Path, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0);
-    Root->Close(Root);
-    if (EFI_ERROR(Status)) return Status;
-    File->SetPosition(File, 0);
-    UINTN Written = Size;
-    Status = File->Write(File, &Written, (void *)Data);
-    if (!EFI_ERROR(Status) && Written != Size) Status = EFI_LOAD_ERROR;
-    if (!EFI_ERROR(Status)) Status = File->Flush(File);
-    File->Close(File);
-    return Status;
-}
-
 #endif /* __UEFI_COMMON_H__ */
