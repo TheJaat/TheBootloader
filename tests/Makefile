@@ -41,8 +41,19 @@ $(BUILD)/%.o: %.c harness.h $(STAGE2)/longmode.c | $(BUILD)
 
 # Linked far above stage 2's addresses (Linux's usual 0x08048000), so
 # that the low 16 MiB are free for the tests to map.
+# The compiler's own runtime (64-bit division and the like): with clang
+# (BOOT_CC's default), its builtins for i386 - the host's -lgcc is a
+# 64-bit one unless gcc-multilib is there, and clang links with the
+# host's linker (TheTaaJ boot-secure's bug, found by the night test of
+# 2026-12-01 on Ubuntu 26.04); with i686-elf-gcc, its libgcc as before.
+ifeq ($(BOOT_CC),gcc)
+TEST_RUNTIME = -lgcc
+else
+TEST_RUNTIME = $(shell $(CC) -m32 --rtlib=compiler-rt -print-libgcc-file-name)
+endif
+
 $(PROGRAM): $(OBJ)
-	$(CC) -m32 -nostdlib -static -Wl,-Ttext-segment=0x08048000 -o $@ $^ -lgcc
+	$(CC) -m32 -nostdlib -static -Wl,-Ttext-segment=0x08048000 -o $@ $^ $(TEST_RUNTIME)
 
 run: $(PROGRAM)
 	$(PROGRAM) $(ISO) $(KERNEL)
