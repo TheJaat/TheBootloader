@@ -7,12 +7,17 @@
  * the kernel needs no loader of its own to run. This is one more such
  * loader, for machines whose firmware is UEFI:
  *
- *   1. read \kernel\Image from the partition this loader came from
+ *   0. if the partition has \kernel\menu.cfg, list it and let the user
+ *      choose (K133, menu.h - the same menu as the PC's): a kernel
+ *      file, and a command line
+ *   1. read \kernel\Image (or the chosen file) from the partition
+ *      this loader came from
  *   2. put it at an address of the kind its header asks for
  *   3. find the device tree the firmware has
  *   4. take the final memory map and exit boot services
  *   5. write a copy of the device tree that also lists the memory the
- *      firmware keeps for itself
+ *      firmware keeps for itself - and the chosen command line, as
+ *      /chosen's "bootargs", where an AArch64 kernel looks for it
  *   6. turn the MMU off and jump
  *
  * Step 5 is what a UEFI machine adds. The device tree says where the
@@ -35,6 +40,7 @@
 
 #include "efi.h"
 #include "common.h"
+#include "menu.h"
 
 #define KERNEL_PATH         L"\\kernel\\Image"
 
@@ -230,7 +236,107 @@ static uint32_t KeepOutRanges(const uint8_t *Map, UINTN MapSize, UINTN Descripto
  *
  * The caller has made room: the old size plus 16 bytes a range, and 16
  * to spare for rounding. */
-static uint32_t WriteDeviceTree(uint8_t *New, const uint8_t *Old, const Range *Ranges, uint32_t Count)
+/* The structure block's tokens. */
+#define FDT_BEGIN_NODE      1
+#define FDT_END_NODE        2
+#define FDT_PROP            3
+#define FDT_NOP             4
+#define FDT_END             9
+
+/* Whether the N bytes at A are those of B. */
+static int Same(const void *A, const char *B, uint32_t N)
+{
+    const uint8_t *P = A;
+    for (uint32_t K = 0; K < N; K++)
+        if (P[K] != (uint8_t)B[K]) return 0;
+    return 1;
+}
+
+/* Writes a "bootargs" property at New: Line, zero-ended, its name the
+ * string at NameOffset. Returns its length, padded to 4. */
+static uint32_t PutBootargs(uint8_t *New, const char *Line, uint32_t NameOffset)
+{
+    uint32_t Length = 0;
+    while (Line[Length]) Length++;
+    Length++; /* its zero */
+    PutBe32(New, FDT_PROP);
+    PutBe32(New + 4, Length);
+    PutBe32(New + 8, NameOffset);
+    memcpy(New + 12, Line, Length);
+    uint32_t Padded = (Length + 3) & ~3U;
+    memset(New + 12 + Length, 0, Padded - Length);
+    return 12 + Padded;
+}
+
+/* Copies the structure block from Old to New, with Line as /chosen's
+ * "bootargs" (K133): put first in /chosen, any "bootargs" it had left
+ * out; a /chosen made at the end of the root if there is none. Its
+ * name is the string at NameOffset. The tokens are walked one by one:
+ * a node's name and a property's value are padded to 4 bytes. Returns
+ * the new block's length, or 0 if the old one did not make sense (the
+ * caller then copies it as it is). */
+static uint32_t CopyStructure(uint8_t *New, const uint8_t *Old, uint32_t Size, const char *Line, uint32_t NameOffset,
+                              const uint8_t *Strings, uint32_t StringsSize)
+{
+    uint32_t From = 0, At = 0;
+    int Depth = 0, InChosen = 0, HaveChosen = 0;
+    while (From + 4 <= Size) {
+        uint32_t Token = Be32(Old + From);
+        uint32_t Length = 4;
+        if (Token == FDT_BEGIN_NODE) {
+            const char *Name = (const char *)(Old + From + 4);
+            uint32_t N = 0;
+            while (From + 4 + N < Size && Name[N]) N++;
+            if (From + 4 + N >= Size) return 0;
+            Length = 4 + ((N + 1 + 3) & ~3U);
+            memcpy(New + At, Old + From, Length);
+            At += Length;
+            From += Length;
+            Depth++;
+            InChosen = Depth == 2 && N == 6 && Same(Name, "chosen", 6);
+            if (InChosen) {
+                HaveChosen = 1;
+                At += PutBootargs(New + At, Line, NameOffset);
+            }
+            continue;
+        }
+        if (Token == FDT_PROP) {
+            if (From + 12 > Size) return 0;
+            uint32_t ValueLength = Be32(Old + From + 4), Name = Be32(Old + From + 8);
+            Length = 12 + ((ValueLength + 3) & ~3U);
+            if (From + Length > Size || Name >= StringsSize) return 0;
+            const char *Text = (const char *)(Strings + Name);
+            if (InChosen && Depth == 2 && StringsSize - Name >= 9 && Same(Text, "bootargs", 9)) {
+                From += Length; /* the old one: replaced */
+                continue;
+            }
+        } else if (Token == FDT_END_NODE) {
+            if (Depth == 1 && !HaveChosen) {
+                /* The root ends with no /chosen: one of ours. */
+                PutBe32(New + At, FDT_BEGIN_NODE);
+                memcpy(New + At + 4, "chosen\0\0", 8);
+                At += 12;
+                At += PutBootargs(New + At, Line, NameOffset);
+                PutBe32(New + At, FDT_END_NODE);
+                At += 4;
+                HaveChosen = 1;
+            }
+            Depth--;
+            if (Depth == 1) InChosen = 0;
+        } else if (Token == FDT_END) {
+            memcpy(New + At, Old + From, 4);
+            return At + 4;
+        } else if (Token != FDT_NOP) {
+            return 0;
+        }
+        memcpy(New + At, Old + From, Length);
+        At += Length;
+        From += Length;
+    }
+    return 0;
+}
+
+static uint32_t WriteDeviceTree(uint8_t *New, const uint8_t *Old, const Range *Ranges, uint32_t Count, const char *Line)
 {
     uint32_t Struct = Be32(Old + FDT_STRUCT_OFFSET), StructSize = Be32(Old + FDT_STRUCT_SIZE);
     uint32_t Strings = Be32(Old + FDT_STRINGS_OFFSET), StringsSize = Be32(Old + FDT_STRINGS_SIZE);
@@ -259,11 +365,24 @@ static uint32_t WriteDeviceTree(uint8_t *New, const uint8_t *Old, const Range *R
      * is a multiple of 8), then the strings. */
     PutBe32(New + FDT_RESERVED_OFFSET, FDT_HEADER_SIZE);
     PutBe32(New + FDT_STRUCT_OFFSET, At);
-    memcpy(New + At, Old + Struct, StructSize);
-    At += StructSize;
+    uint32_t Copied = Line[0] ? CopyStructure(New + At, Old + Struct, StructSize, Line, StringsSize, Old + Strings, StringsSize) : 0;
+    if (Copied == 0) {
+        memcpy(New + At, Old + Struct, StructSize);
+        Copied = StructSize;
+    }
+    PutBe32(New + FDT_STRUCT_SIZE, Copied);
+    At += Copied;
     PutBe32(New + FDT_STRINGS_OFFSET, At);
     memcpy(New + At, Old + Strings, StringsSize);
     At += StringsSize;
+    if (Line[0]) {
+        /* The property's name, after the old strings (unused if the
+         * structure could not be walked, and was copied as it was). */
+        memcpy(New + At, "bootargs", 9);
+        At += 9;
+        StringsSize += 9;
+    }
+    PutBe32(New + FDT_STRINGS_SIZE, StringsSize);
     PutBe32(New + FDT_TOTAL_SIZE, At);
     return At;
 }
@@ -360,11 +479,42 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
 
     Print(L"\r\nTheTaaJBoot (UEFI, AArch64)\r\n");
 
+    /* 0: which kernel, with what command line - the menu's, if the
+     * partition has one (K133); else \kernel\Image, with none. "default"
+     * as an entry's kernel is \kernel\Image. (A/B, K132, is the PC's
+     * only so far.) */
+    static MenuEntry Entries[MENU_ENTRIES];
+    const CHAR16 *KernelPath = KERNEL_PATH;
+    const char *CommandLine = "";
+    void *Menu;
+    UINTN MenuSize;
+    if (!EFI_ERROR(ReadFile(MENU_PATH, &Menu, &MenuSize))) {
+        int Timeout = 3;
+        int Count = MenuParse((const char *)Menu, MenuSize, Entries, &Timeout);
+        BS->FreePool(Menu);
+        if (Count > 0) {
+            int Chosen = MenuChoose(Entries, Count, Timeout);
+            const CHAR16 *Path = Entries[Chosen].Path;
+            const CHAR16 *Word = L"default";
+            UINTN N = 0;
+            while (Path[N] && Path[N] == Word[N]) N++;
+            if (!(Path[N] == 0 && Word[N] == 0)) KernelPath = Path;
+            CommandLine = Entries[Chosen].CommandLine;
+            Print(L"  booting ");
+            PrintAscii(Entries[Chosen].Name);
+            Print(L"\r\n");
+        }
+    }
+
     /* 1-2: the kernel. */
     void *File;
     UINTN FileSize;
-    Status = ReadFile(KERNEL_PATH, &File, &FileSize);
-    if (EFI_ERROR(Status)) FAIL(L"cannot read " KERNEL_PATH, Status);
+    Status = ReadFile(KernelPath, &File, &FileSize);
+    if (EFI_ERROR(Status)) {
+        Print(L"cannot read ");
+        Print(KernelPath);
+        FAIL(L"", Status);
+    }
     uint64_t Kernel, KernelSize;
     Status = LoadImage(File, FileSize, &Kernel, &KernelSize);
     if (EFI_ERROR(Status)) FAIL(L"cannot load the kernel", Status);
@@ -396,7 +546,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     Status = BS->AllocatePool(EfiLoaderData, RangeCapacity * sizeof(Range), (void **)&Ranges);
     if (EFI_ERROR(Status)) FAIL(L"no memory for the memory map", Status);
 
-    UINTN NewTreeCapacity = TreeSize + RangeCapacity * 16 + 16;
+    /* And room for /chosen and its bootargs (a command line is 127
+     * bytes at most) and the property's name. */
+    UINTN NewTreeCapacity = TreeSize + RangeCapacity * 16 + 16 + 256;
     UINTN NewTreePages = (NewTreeCapacity + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE;
     EFI_PHYSICAL_ADDRESS NewTree = 0;
     Status = BS->AllocatePages(AllocateAnyPages, EfiLoaderData, NewTreePages, &NewTree);
@@ -447,7 +599,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
 
     /* 5: no firmware from here on. Nothing may call BS or ST. */
     Count = KeepOutRanges(EfiMap, MapSize, DescriptorSize, Ranges);
-    uint32_t NewTreeSize = WriteDeviceTree((uint8_t *)(uintptr_t)NewTree, Tree, Ranges, Count);
+    uint32_t NewTreeSize = WriteDeviceTree((uint8_t *)(uintptr_t)NewTree, Tree, Ranges, Count, CommandLine);
 
     /* 6. */
     CleanCaches(Kernel, Kernel + KernelSize);
