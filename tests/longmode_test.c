@@ -10,6 +10,13 @@
 #include "harness.h"
 #include "../src/boot/stage2/longmode.c"
 
+/* fat.c's, in stage 2: the command line it made from boot.state
+ * ("slot=b"), which prepare_long_mode hands to the kernel. fat.c reads
+ * the disk through the BIOS, so it is not linked here; nothing in these
+ * tests reads the line, and empty it is what a disk with no boot.state
+ * gives. */
+char g_commandLine[16];
+
 /* ---- the CPU's walk --------------------------------------------------- */
 
 #define NOT_MAPPED 0xFFFFFFFFFFFFFFFFULL
