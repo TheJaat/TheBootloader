@@ -23,12 +23,31 @@ extern unsigned int g_kernelIs64;
 extern unsigned int g_kernelEnd;
 int usable_memory(unsigned long long base, unsigned long long end);
 
+/* fat.c: an installed disk's EFI system partition (K134's BIOS half). */
+int from_installed_disk(void);
+int fat_mount(void);
+vfs_node_t *fat_open(const char *path);
+int fat_read(vfs_node_t *node, void *buffer, unsigned int size, unsigned int offset);
+void fat_list(const char *path);
+const char *fat_choose_kernel(void);
+static int g_installed;
+
 void init_vfs() {
     boot_print("[VFS] Initializing VFS\n");
-    vfs_ops.mount = iso9660_mount;
-    vfs_ops.open = iso9660_open;
-    vfs_ops.read = iso9660_read;
-    vfs_ops.list = iso9660_list;
+    /* A CD, or its image on a stick: ISO 9660. An installed disk, whose
+     * own stage1 (diskboot.asm) said so: FAT on its EFI partition. */
+    g_installed = from_installed_disk();
+    if (g_installed) {
+        vfs_ops.mount = fat_mount;
+        vfs_ops.open = fat_open;
+        vfs_ops.read = fat_read;
+        vfs_ops.list = fat_list;
+    } else {
+        vfs_ops.mount = iso9660_mount;
+        vfs_ops.open = iso9660_open;
+        vfs_ops.read = iso9660_read;
+        vfs_ops.list = iso9660_list;
+    }
 
     if(vfs_ops.mount() == 0) {
         boot_print("[VFS] Successfully Mounted\n");
@@ -58,6 +77,8 @@ int kernel_read(void *dest, unsigned int size, unsigned int offset)
 
 int load_kernel(const char* kernel_name)
 {
+    /* On an installed disk, kernel A or B, as boot.state says (K132). */
+    if (g_installed) kernel_name = fat_choose_kernel();
     vfs_node_t *file = vfs_ops.open(kernel_name);
     if (!file)
     {

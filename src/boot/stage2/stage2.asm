@@ -297,8 +297,17 @@ jmp $
 ;; -------------------------------------------------------------------
 BITS 32
 global bios_read
+global bios_write
 global wDiskSectorSize
+;; bios_write(lba, count): the same, the other way - BIOS_BUFFER to the
+;; disk (int 13h function 43h, no verify). Only an installed disk's
+;; boot.state is written (fat.c, K132's BIOS half).
+bios_write:
+    mov word [BiosFunction], 0x4300
+    jmp bios_transfer
 bios_read:
+    mov word [BiosFunction], 0x4200
+bios_transfer:
     push ebp
     mov ebp, esp
     pushad
@@ -327,7 +336,7 @@ BITS 16
     mov ss, ax
     lidt [Idt16]
     sti
-    mov ah, 0x42
+    mov ax, [BiosFunction]
     mov dl, [bPhysicalDriveNum]
     mov si, BiosDap
     int 0x13
@@ -368,6 +377,7 @@ BiosDap:
 .Lba: dq 0
 BiosSavedEsp: dd 0
 BiosResult: db 0
+BiosFunction: dw 0x4200
 
 BITS 16
 PrepareToJumpToReal:
@@ -384,12 +394,24 @@ PrepareToJumpToReal:
 ;; Another Black hole
 jmp $
 
+;; The two failures below are jumped to from 32-bit code (after
+;; load_kernel and load_elf): 32-bit instructions. They sat under the
+;; BITS 16 above, so a kernel that could not be loaded ran 16-bit
+;; encodings in protected mode - a hang or a crash, never the message
+;; (found by the A/B test's broken kernel, TheTaaJ boot-3, bug 5).
+BITS 32
 ELFParseLoadingError:
+    ;; On the serial line too, as the UEFI loader says it: the A/B test
+    ;; (K132) waits for it when a kernel tried cannot be loaded.
+    mov esi, sMarkCannotLoad
+    call SerialMark32
     mov esi, sKernelELFReadingLoadingFailedSentence
     call PrintString32
 jmp $
 
 ErrorLoadingKernel:
+    mov esi, sMarkCannotLoad
+    call SerialMark32
     mov esi, sKernelLoadingFailureSentence
     mov bl, LMAGENTA           ; Foreground = Light Magenta
     mov bh, BLACK              ; Background = Black
@@ -559,6 +581,7 @@ sMarkStarted      db '[stage2] started', 0
 sMarkVesa         db '[stage2] memory map, A20 and GDT done; choosing a screen mode', 0
 sMarkVesaDone     db '[stage2] screen mode chosen; reading the kernel', 0
 sMarkKernelRead   db '[stage2] kernel read', 0
+sMarkCannotLoad   db '[stage2] cannot load the kernel', 0
 sMarkKernelLoaded db '[stage2] kernel loaded (ELF)', 0
 sMarkRamdisk      db '[stage2] ramdisk done', 0
 sMarkMode         db '[stage2] setting the screen mode', 0

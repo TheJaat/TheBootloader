@@ -62,6 +62,7 @@ typedef struct {
  * so a global's address IS its physical address - exactly what the
  * protocol wants. longmode.asm reads g_bootInfo's address into RDI. */
 TaajBootInfo_t            g_bootInfo;
+extern char               g_commandLine[];  /* fat.c */
 static TaajMemoryRegion_t MemoryRegions[MEMORY_REGIONS_MAX];
 static const char         LoaderName[] = "TheTaaJBoot";
 
@@ -298,6 +299,9 @@ uint32_t prepare_long_mode(const uint8_t *BootHeader, const uint8_t *VbeModeInfo
     FillFramebuffer(BootHeader, VbeModeInfo);
     g_bootInfo.AcpiRsdp   = FindRsdp();
     g_bootInfo.LoaderName = (uint32_t)LoaderName;
+    /* "slot=a" or "slot=b" from an installed disk's boot.state (fat.c,
+     * K132): the kernel hands it to init, which marks that kernel good. */
+    if (g_commandLine[0]) g_bootInfo.CommandLine = (uint32_t)g_commandLine;
 
     BuildPageTables();
     return (uint32_t)Pml4;
