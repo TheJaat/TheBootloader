@@ -149,10 +149,20 @@ static EFI_STATUS LoadKernel(const uint8_t *File, UINTN FileSize,
     uint64_t Base = Low & ~(uint64_t)(EFI_PAGE_SIZE - 1);
     UINTN Pages = (High - Base + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE;
     uint64_t Places = (KERNEL_WINDOW_SIZE - High) / TWO_MIB + 1;
-    uint64_t First = Random ? Entropy() % Places : 0;
+    /* RANDOM: one of the places that are moved, 1 to Places - 1, from a
+     * random one round - and the linked place only if none of them is
+     * free. Round from a random one among all of them, as first written,
+     * a pick inside what the firmware keeps for itself (the top of the
+     * first GiB, on a machine with 1 GiB) went up to the end, round to 0,
+     * and took the linked place: "place=random, but the kernel says it
+     * was not moved", one boot in a few dozen (TheTaaJ uefi-place-random). */
+    uint64_t Others = Places - 1;
+    uint64_t First = (Random && Others > 0) ? Entropy() % Others : 0;
     EFI_STATUS Status = EFI_NOT_FOUND;
     for (uint64_t n = 0; n < Places; n++) {
-        uint64_t Moved = ((First + n) % Places) * TWO_MIB;
+        uint64_t Moved = (Random && Others > 0)
+            ? (n < Others ? 1 + (First + n) % Others : 0) * TWO_MIB
+            : n * TWO_MIB;
         EFI_PHYSICAL_ADDRESS Address = Base + Moved;
         Status = BS->AllocatePages(AllocateAddress, EfiLoaderData, Pages, &Address);
         if (!EFI_ERROR(Status)) {
