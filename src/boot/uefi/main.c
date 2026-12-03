@@ -51,10 +51,57 @@
 
 /* ---- loading the kernel ------------------------------------------------ */
 
+/* How far up from its linked place the kernel was put (K135): a whole
+ * number of the window's 2 MiB pages, which the window then maps it at
+ * (BuildPageTables). The kernel reads it from the boot info. */
+static uint64_t g_Moved;
+
+/* Whether WORD is one of LINE's space-separated words. */
+static int LineHas(const char *Line, const char *Word)
+{
+    for (const char *P = Line; *P; ) {
+        while (*P == ' ') P++;
+        const char *W = Word;
+        const char *Q = P;
+        while (*W && *Q == *W) { Q++; W++; }
+        if (!*W && (*Q == ' ' || !*Q)) return 1;
+        while (*P && *P != ' ') P++;
+    }
+    return 0;
+}
+
+/* A random number for the kernel's place: RDRAND where the CPU has it
+ * (CPUID 1, ECX bit 30), the time-stamp counter mixed in always. Not a
+ * secret anyone could not guess with patience - a place that differs
+ * from boot to boot, which is what K135's "random" asks. */
+static uint64_t Entropy(void)
+{
+    uint32_t Low, High, A = 1, B, C = 0, D;
+    __asm__ volatile("rdtsc" : "=a"(Low), "=d"(High));
+    uint64_t X = ((uint64_t)High << 32) | Low;
+    __asm__ volatile("cpuid" : "+a"(A), "=b"(B), "+c"(C), "=d"(D));
+    if (C & (1u << 30)) {
+        for (int i = 0; i < 10; i++) {
+            uint64_t R;
+            unsigned char Ok;
+            __asm__ volatile("rdrand %0; setc %1" : "=r"(R), "=qm"(Ok));
+            if (Ok) { X ^= R; break; }
+        }
+    }
+    /* splitmix64's finish: every bit of X moves every bit of the answer. */
+    X += 0x9E3779B97F4A7C15ULL;
+    X = (X ^ (X >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    X = (X ^ (X >> 27)) * 0x94D049BB133111EBULL;
+    return X ^ (X >> 31);
+}
+
 /* Copies the kernel's segments to their physical addresses - the same
- * checks the BIOS loader's load_elf64 makes. */
+ * checks the BIOS loader's load_elf64 makes - moved up by g_Moved
+ * (K135): to the first place up from where it is linked that the
+ * firmware has free (the linked place itself, mostly), or with RANDOM
+ * to a random one of them. */
 static EFI_STATUS LoadKernel(const uint8_t *File, UINTN FileSize,
-                             TaajBootInfo_t *Info, uint64_t *Entry)
+                             TaajBootInfo_t *Info, uint64_t *Entry, int Random)
 {
     const Elf64_Ehdr *Header = (const Elf64_Ehdr *)File;
 
@@ -92,17 +139,31 @@ static EFI_STATUS LoadKernel(const uint8_t *File, UINTN FileSize,
         return EFI_LOAD_ERROR;
     }
 
-    /* Claim exactly those physical pages. On the BIOS path the loader
-     * simply writes there; here the firmware owns memory and must be
-     * asked, and refuses if something of its own is already there. */
+    /* Claim the physical pages. On the BIOS path the loader simply
+     * writes at the linked place; here the firmware owns memory and must
+     * be asked, and refuses where something of its own is already. So
+     * each place a whole number of 2 MiB up (the window's pages) is
+     * asked for in turn, inside the window's gigabyte (K135): from the
+     * linked place up, or from a random one round. Before K135 a
+     * firmware with anything at 1 MiB could not boot TheTaaJ. */
     uint64_t Base = Low & ~(uint64_t)(EFI_PAGE_SIZE - 1);
     UINTN Pages = (High - Base + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE;
-    EFI_PHYSICAL_ADDRESS Address = Base;
-    EFI_STATUS Status = BS->AllocatePages(AllocateAddress, EfiLoaderData, Pages, &Address);
+    uint64_t Places = (KERNEL_WINDOW_SIZE - High) / TWO_MIB + 1;
+    uint64_t First = Random ? Entropy() % Places : 0;
+    EFI_STATUS Status = EFI_NOT_FOUND;
+    for (uint64_t n = 0; n < Places; n++) {
+        uint64_t Moved = ((First + n) % Places) * TWO_MIB;
+        EFI_PHYSICAL_ADDRESS Address = Base + Moved;
+        Status = BS->AllocatePages(AllocateAddress, EfiLoaderData, Pages, &Address);
+        if (!EFI_ERROR(Status)) {
+            g_Moved = Moved;
+            break;
+        }
+    }
     if (EFI_ERROR(Status)) {
-        Print(L"TheTaaJBoot: physical memory at ");
+        Print(L"TheTaaJBoot: no room for the kernel in the first GiB, at ");
         PrintHex(Base);
-        Print(L" is taken by the firmware\r\n");
+        Print(L" or any 2 MiB step up\r\n");
         return Status;
     }
 
@@ -110,12 +171,12 @@ static EFI_STATUS LoadKernel(const uint8_t *File, UINTN FileSize,
     for (uint16_t i = 0; i < Header->e_phnum; i++) {
         const Elf64_Phdr *S = &Segments[i];
         if (S->p_type != PT_LOAD || S->p_memsz == 0) continue;
-        uint8_t *Target = (uint8_t *)(uintptr_t)S->p_paddr;
+        uint8_t *Target = (uint8_t *)(uintptr_t)(S->p_paddr + g_Moved);
         memcpy(Target, File + S->p_offset, S->p_filesz);
         memset(Target + S->p_filesz, 0, S->p_memsz - S->p_filesz);
     }
 
-    Info->KernelPhysical = Low;
+    Info->KernelPhysical = Low + g_Moved;
     Info->KernelVirtual  = KERNEL_WINDOW + Low;
     Info->KernelSize     = High - Low;
     *Entry = Header->e_entry;
@@ -262,7 +323,8 @@ static uint64_t FindAcpi(void)
 /* Like the BIOS loader's tables, all 2 MiB pages:
  *
  *   identity       0 .. Gigabytes GiB -> the same physical addresses
- *   kernel window  KERNEL_WINDOW + x  -> x, for x below 1 GiB
+ *   kernel window  KERNEL_WINDOW + x  -> x + g_Moved, for x below 1 GiB
+ *                  (where LoadKernel put the kernel, K135)
  *
  * The protocol promises the first 4 GiB identity-mapped. On UEFI, RAM
  * above 4 GiB may hold things the jump still needs - this loader's own
@@ -300,7 +362,7 @@ static EFI_STATUS BuildPageTables(uint64_t Gigabytes, uint64_t *Root)
     Pml4[511] = (uint64_t)(uintptr_t)WindowPdpt | Table;
     WindowPdpt[510] = (uint64_t)(uintptr_t)WindowPd | Table;
     for (uint64_t j = 0; j < 512; j++) {
-        WindowPd[j] = (j * TWO_MIB) | Huge;
+        WindowPd[j] = (j * TWO_MIB + g_Moved) | Huge;
     }
 
     *Root = Address;
@@ -538,7 +600,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     uint8_t *EfiMap = (uint8_t *)(Regions + RegionCapacity);
 
     uint64_t Entry;
-    Status = LoadKernel(File, FileSize, Info, &Entry);
+    Status = LoadKernel(File, FileSize, Info, &Entry, LineHas(CommandLine, "place=random"));
     if (EFI_ERROR(Status)) FAIL(L"cannot load the kernel", Status);
     BS->FreePool(File);
 
@@ -582,6 +644,11 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     PrintDecimal(Info->KernelSize / 1024);
     Print(L" KiB at ");
     PrintHex(Info->KernelPhysical);
+    if (g_Moved) {
+        Print(L" (moved ");
+        PrintDecimal(g_Moved >> 20);
+        Print(L" MiB up)");
+    }
     Print(L", entry ");
     PrintHex(Entry);
     Print(L"\r\n  framebuffer ");
