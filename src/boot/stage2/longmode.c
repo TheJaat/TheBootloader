@@ -95,6 +95,14 @@ static uint64_t IdentityPd[4][512] __attribute__((aligned(4096)));
 static uint64_t WindowPdpt[512]    __attribute__((aligned(4096)));
 static uint64_t WindowPd[512]      __attribute__((aligned(4096)));
 
+/* Five-level paging (LA57, TheTaaJ K205): one more table above, its
+ * first and last entries both pointing at the same PML4 - the identity
+ * map and the kernel window are then where they were, with 57-bit
+ * addresses. longmode.asm reads g_la57 to switch CR4.LA57 on, which is
+ * only possible while paging is off: here, before the first switch. */
+static uint64_t Pml5[512]          __attribute__((aligned(4096)));
+uint32_t g_la57;
+
 /* These live in .bss, which the flat binary does not contain - so their
  * memory holds whatever was there before. Zero them first, always. */
 static void BuildPageTables(void)
@@ -149,6 +157,22 @@ static int LongModeSupported(void)
     }
     Cpuid(0x80000001, &a, &b, &c, &d);
     return (d >> 29) & 1;
+}
+
+/* Five-level paging is CPUID leaf 7, ECX bit 16. Leaf 7 has to be in
+ * the range leaf 0 says there is, or its answer means nothing. Used
+ * whenever the CPU has it, as Linux does: the kernel reads CR4 and makes
+ * its own tables the same shape. */
+static int FiveLevelsSupported(void)
+{
+    uint32_t a, b, c, d;
+
+    Cpuid(0, &a, &b, &c, &d);
+    if (a < 7) {
+        return 0;
+    }
+    Cpuid(7, &a, &b, &c, &d);
+    return (c >> 16) & 1;
 }
 
 /* ---- ACPI ----------------------------------------------------------- */
@@ -304,5 +328,13 @@ uint32_t prepare_long_mode(const uint8_t *BootHeader, const uint8_t *VbeModeInfo
     if (g_commandLine[0]) g_bootInfo.CommandLine = (uint32_t)g_commandLine;
 
     BuildPageTables();
+    g_la57 = FiveLevelsSupported();
+    if (g_la57) {
+        memsetb(Pml5, 0, sizeof(Pml5));
+        Pml5[0]   = (uint32_t)Pml4 | PAGE_PRESENT | PAGE_WRITABLE;
+        Pml5[511] = (uint32_t)Pml4 | PAGE_PRESENT | PAGE_WRITABLE;
+        boot_print("[longmode] five-level paging (LA57)\n");
+        return (uint32_t)Pml5;
+    }
     return (uint32_t)Pml4;
 }

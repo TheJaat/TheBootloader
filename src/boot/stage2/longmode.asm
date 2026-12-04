@@ -15,6 +15,7 @@ section .text
 global EnterLongMode
 extern g_bootInfo           ; longmode.c - the TaajBootInfo for the kernel
 extern g_kernelEntry64      ; elf.c      - 64-bit virtual entry point
+extern g_la57               ; longmode.c - 1: EAX is a PML5 (K205)
 
 ;; Must match gdt.inc: the 64-bit code descriptor is the sixth entry.
 %define CODE64_DESC         0x28
@@ -22,6 +23,7 @@ extern g_kernelEntry64      ; elf.c      - 64-bit virtual entry point
 
 %define CR0_PAGING          (1 << 31)
 %define CR4_PAE             (1 << 5)
+%define CR4_LA57            (1 << 12)
 %define MSR_EFER            0xC0000080
 %define EFER_LME            (1 << 8)
 
@@ -36,6 +38,12 @@ EnterLongMode:
     ;;    mode has no other.
     mov eax, cr4
     or  eax, CR4_PAE
+    ;;    And five levels (LA57), when longmode.c found the CPU has them
+    ;;    and built a PML5: CR4.LA57 can only change while paging is off.
+    cmp dword [g_la57], 0
+    je  .four_levels
+    or  eax, CR4_LA57
+.four_levels:
     mov cr4, eax
 
     ;; 3. Ask for long mode in the EFER model-specific register. This only

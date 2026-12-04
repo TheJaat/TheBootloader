@@ -50,6 +50,9 @@
 #define PAGE_WRITABLE       0x002ULL
 #define PAGE_HUGE           0x080ULL
 
+/* Five-level paging when the CPU has it (K205): uses the constants above. */
+#include "la57.h"
+
 /* ---- loading the kernel ------------------------------------------------ */
 
 /* How far up from its linked place the kernel was put (K135): a whole
@@ -691,6 +694,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     uint64_t Root;
     Status = BuildPageTables(Gigabytes, &Root);
     if (EFI_ERROR(Status)) FAIL(L"no memory for page tables", Status);
+    Root = PrepareFiveLevels(Root);
 
     Print(L"  kernel ");
     PrintDecimal(Info->KernelSize / 1024);
@@ -737,5 +741,6 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     Info->MemoryMap = (uint64_t)(uintptr_t)Regions;
     Info->MemoryMapCount = TranslateMemoryMap(EfiMap, MapSize, DescriptorSize, Regions);
 
+    if (g_La57Page) EnterKernelFiveLevels(Entry, (uint64_t)(uintptr_t)Info);
     EnterKernel(Root, Entry, (uint64_t)(uintptr_t)Info);
 }
