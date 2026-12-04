@@ -41,6 +41,7 @@
 #include "efi.h"
 #include "common.h"
 #include "menu.h"
+#include "verify.h"
 
 #define KERNEL_PATH         L"\\kernel\\Image"
 
@@ -515,6 +516,13 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         Print(KernelPath);
         FAIL(L"", Status);
     }
+    /* Its signature, and its measurement (K107, verify.h), as on the PC.
+     * No A/B here: a kernel that is not allowed does not boot. */
+    int Secure = SecureBootOn();
+    Print(Secure ? L"  Secure Boot: on\r\n" : L"  Secure Boot: off\r\n");
+    if (!KernelAllowed(KernelPath, File, FileSize, Secure))
+        FAIL(L"the kernel is not signed by this loader's key", EFI_SECURITY_VIOLATION);
+    MeasureKernel(File, FileSize);
     uint64_t Kernel, KernelSize;
     Status = LoadImage(File, FileSize, &Kernel, &KernelSize);
     if (EFI_ERROR(Status)) FAIL(L"cannot load the kernel", Status);

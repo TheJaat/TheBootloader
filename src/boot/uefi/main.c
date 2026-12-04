@@ -32,6 +32,7 @@
 #include "taajboot.h"
 #include "menu.h"
 #include "ab.h"
+#include "verify.h"
 
 #define KERNEL_PATH         L"\\kernel\\kernel.elf"
 #define LOADER_NAME         "TheTaaJBoot"   /* the kernel adds "(UEFI)" from BootMethod */
@@ -582,6 +583,47 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         Print(KernelPath);
         FAIL(L"", Status);
     }
+
+    /* Its signature (K107, verify.h): with Secure Boot on, only a kernel
+     * signed by the build's key boots. A new kernel being tried (A/B,
+     * K132) that is not gives way to the good one, as one that did not
+     * come up would - the machine still starts; a kernel chosen by name,
+     * or the good one, that is not: nothing boots. */
+    int Secure = SecureBootOn();
+    Print(Secure ? L"  Secure Boot: on\r\n" : L"  Secure Boot: off\r\n");
+    if (!KernelAllowed(KernelPath, File, FileSize, Secure)) {
+        BS->FreePool(File);
+        if (!(HaveAb && Default && Slot != Ab.Good))
+            FAIL(L"the kernel is not signed by this loader's key", EFI_SECURITY_VIOLATION);
+        CHAR16 Good[] = { (CHAR16)(Ab.Good - 'a' + 'A'), 0 };
+        Print(L"  booting kernel ");
+        Print(Good);
+        Print(L", the good one, instead\r\n");
+        /* The try is over: written as one that never came up. */
+        char Text[AB_STATE_SIZE];
+        AbState Next = Ab;
+        Next.Try = '-';
+        Next.Left = 0;
+        AbFormat(&Next, Text);
+        if (EFI_ERROR(WriteFileStart(AB_STATE_PATH, Text, sizeof Text)))
+            Print(L"  cannot write boot.state\r\n");
+        Slot = Ab.Good;
+        KernelPath = AbPath(Slot);
+        /* "slot=" is the command line's last word: its letter last. */
+        UINTN End = 0;
+        while (WithSlot[End]) End++;
+        if (End > 0) WithSlot[End - 1] = Slot;
+        Status = ReadFile(KernelPath, &File, &FileSize);
+        if (EFI_ERROR(Status)) {
+            Print(L"cannot read ");
+            Print(KernelPath);
+            FAIL(L"", Status);
+        }
+        if (!KernelAllowed(KernelPath, File, FileSize, Secure))
+            FAIL(L"the kernel is not signed by this loader's key", EFI_SECURITY_VIOLATION);
+    }
+    /* Measured (K107, verify.h): PCR 9 says which kernel ran. */
+    MeasureKernel(File, FileSize);
 
     /* The handoff block: boot info, loader name and both memory maps, in
      * one allocation below 4 GiB (the kernel reads it through the

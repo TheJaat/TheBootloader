@@ -31,6 +31,16 @@ LDFLAGS = -subsystem:efi_application -entry:efi_main -nodefaultlib -dll:no
 SOURCES = main.c
 OBJECTS = $(SOURCES:%.c=$(OUT_DIR)/%.obj)
 
+# The kernel's signature (TheTaaJ K107, verify.h): Monocypher checks it,
+# with the public key in kernel-key.h. Both come from TheTaaJ, which
+# passes MONOCYPHER (its ports/monocypher/src) and KEY_HEADER_DIR (where
+# tools/kernel-sign.c wrote kernel-key.h from the build's key). There is
+# no loader without them: a loader that could not check a kernel would
+# boot any kernel under Secure Boot.
+MONOCYPHER     ?= $(error MONOCYPHER is not set: TheTaaJ's Makefile passes it (its ports/monocypher/src))
+KEY_HEADER_DIR ?= $(error KEY_HEADER_DIR is not set: TheTaaJ's Makefile passes it (where kernel-key.h is))
+CRYPTO_OBJECTS = $(OUT_DIR)/monocypher.obj $(OUT_DIR)/monocypher-ed25519.obj
+
 # The AArch64 loader: the same compiler, told another CPU. It is one
 # file (aarch64.c) and needs no flags of the PC's (there is no red zone
 # in the Arm calling convention to switch off). -mgeneral-regs-only: no
@@ -47,19 +57,38 @@ all: $(TARGET)
 
 aarch64: $(A64_TARGET)
 
-$(OUT_DIR)/aarch64.obj: aarch64.c efi.h common.h
+A64_CRYPTO_OBJECTS = $(OUT_DIR)/aarch64-monocypher.obj $(OUT_DIR)/aarch64-monocypher-ed25519.obj
+
+$(OUT_DIR)/aarch64.obj: aarch64.c efi.h common.h verify.h $(KEY_HEADER_DIR)/kernel-key.h
 	@mkdir -p $(OUT_DIR)
-	$(CC) $(A64_CFLAGS) -c $< -o $@
+	$(CC) $(A64_CFLAGS) -I$(MONOCYPHER) -I$(MONOCYPHER)/optional -I$(KEY_HEADER_DIR) -c $< -o $@
 
-$(A64_TARGET): $(OUT_DIR)/aarch64.obj
-	$(LINK) $(LDFLAGS) -out:$@ $<
-
-$(OUT_DIR)/%.obj: %.c efi.h common.h elf64.h $(ROOT_DIR)/headers/boot/taajboot.h
+$(OUT_DIR)/aarch64-monocypher.obj: $(MONOCYPHER)/monocypher.c $(MONOCYPHER)/monocypher.h
 	@mkdir -p $(OUT_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(A64_CFLAGS) -Wno-error -I$(MONOCYPHER) -c $< -o $@
 
-$(TARGET): $(OBJECTS)
-	$(LINK) $(LDFLAGS) -out:$@ $(OBJECTS)
+$(OUT_DIR)/aarch64-monocypher-ed25519.obj: $(MONOCYPHER)/optional/monocypher-ed25519.c $(MONOCYPHER)/optional/monocypher-ed25519.h
+	@mkdir -p $(OUT_DIR)
+	$(CC) $(A64_CFLAGS) -Wno-error -I$(MONOCYPHER) -I$(MONOCYPHER)/optional -c $< -o $@
+
+$(A64_TARGET): $(OUT_DIR)/aarch64.obj $(A64_CRYPTO_OBJECTS)
+	$(LINK) $(LDFLAGS) -out:$@ $(OUT_DIR)/aarch64.obj $(A64_CRYPTO_OBJECTS)
+
+$(OUT_DIR)/%.obj: %.c efi.h common.h elf64.h verify.h $(KEY_HEADER_DIR)/kernel-key.h $(ROOT_DIR)/headers/boot/taajboot.h
+	@mkdir -p $(OUT_DIR)
+	$(CC) $(CFLAGS) -I$(MONOCYPHER) -I$(MONOCYPHER)/optional -I$(KEY_HEADER_DIR) -c $< -o $@
+
+# Monocypher as it is: its own warnings are its authors', not -Werror's.
+$(OUT_DIR)/monocypher.obj: $(MONOCYPHER)/monocypher.c $(MONOCYPHER)/monocypher.h
+	@mkdir -p $(OUT_DIR)
+	$(CC) $(CFLAGS) -Wno-error -I$(MONOCYPHER) -c $< -o $@
+
+$(OUT_DIR)/monocypher-ed25519.obj: $(MONOCYPHER)/optional/monocypher-ed25519.c $(MONOCYPHER)/optional/monocypher-ed25519.h
+	@mkdir -p $(OUT_DIR)
+	$(CC) $(CFLAGS) -Wno-error -I$(MONOCYPHER) -I$(MONOCYPHER)/optional -c $< -o $@
+
+$(TARGET): $(OBJECTS) $(CRYPTO_OBJECTS)
+	$(LINK) $(LDFLAGS) -out:$@ $(OBJECTS) $(CRYPTO_OBJECTS)
 
 clean:
 	rm -rf $(OUT_DIR)
