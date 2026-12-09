@@ -33,6 +33,7 @@
 #include "menu.h"
 #include "ab.h"
 #include "verify.h"
+#include "crashvar.h"
 
 #define KERNEL_PATH         L"\\kernel\\kernel.elf"
 #define LOADER_NAME         "TheTaaJBoot"   /* the kernel adds "(UEFI)" from BootMethod */
@@ -60,19 +61,6 @@
  * (BuildPageTables). The kernel reads it from the boot info. */
 static uint64_t g_Moved;
 
-/* Whether WORD is one of LINE's space-separated words. */
-static int LineHas(const char *Line, const char *Word)
-{
-    for (const char *P = Line; *P; ) {
-        while (*P == ' ') P++;
-        const char *W = Word;
-        const char *Q = P;
-        while (*W && *Q == *W) { Q++; W++; }
-        if (!*W && (*Q == ' ' || !*Q)) return 1;
-        while (*P && *P != ' ') P++;
-    }
-    return 0;
-}
 
 /* A random number for the kernel's place: RDRAND where the CPU has it
  * (CPUID 1, ECX bit 30), the time-stamp counter mixed in always. Not a
@@ -439,6 +427,32 @@ static uint32_t TranslateType(uint32_t EfiType)
  * address, and with touching regions of the same type merged (a UEFI map
  * is often a hundred small pieces). Runs after ExitBootServices, so it
  * only computes - no firmware calls. Returns the number of regions. */
+/* The memory the runtime services use (K224): every descriptor the
+ * firmware marks EFI_MEMORY_RUNTIME, with what it is - for a kernel that
+ * calls SetVariable, which must map it where it is (this loader does not
+ * call SetVirtualAddressMap: the firmware keeps its physical addresses).
+ * At most Max; returns how many. */
+#define EFI_MEMORY_RUNTIME (1ULL << 63)
+#define RUNTIME_REGIONS_MAX 64
+static uint32_t RuntimeRegions(const uint8_t *Map, UINTN MapSize, UINTN DescriptorSize,
+                               TaajMemoryRegion_t *Out, uint32_t Max)
+{
+    uint32_t Count = 0;
+    for (UINTN Offset = 0; Offset + DescriptorSize <= MapSize && Count < Max; Offset += DescriptorSize) {
+        const EFI_MEMORY_DESCRIPTOR *D = (const EFI_MEMORY_DESCRIPTOR *)(Map + Offset);
+        if (!(D->Attribute & EFI_MEMORY_RUNTIME)) continue;
+        uint32_t Kind = D->Type == EfiRuntimeServicesCode ? TAAJ_RUNTIME_CODE
+                      : (D->Type == EfiMemoryMappedIO || D->Type == EfiMemoryMappedIOPortSpace) ? TAAJ_RUNTIME_MMIO
+                      : TAAJ_RUNTIME_DATA;
+        Out[Count].Base = D->PhysicalStart;
+        Out[Count].Length = D->NumberOfPages * EFI_PAGE_SIZE;
+        Out[Count].Type = Kind;
+        Out[Count].Reserved = 0;
+        Count++;
+    }
+    return Count;
+}
+
 static uint32_t TranslateMemoryMap(const uint8_t *Map, UINTN MapSize, UINTN DescriptorSize,
                                    TaajMemoryRegion_t *Out)
 {
@@ -649,6 +663,12 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     /* Measured (K107, verify.h): PCR 9 says which kernel ran. */
     MeasureKernel(File, FileSize);
 
+    /* The last boot's crash (K224, crashvar.h): taken from its variable
+     * now, while the runtime services are still the boot's; handed on in
+     * the boot info below. */
+    uint32_t CrashSize = CrashTake();
+    if (LineHas(CommandLine, "crashrec=plant")) CrashPlant();
+
     /* The handoff block: boot info, loader name and both memory maps, in
      * one allocation below 4 GiB (the kernel reads it through the
      * identity map). Sized from the current map, plus room for the
@@ -662,7 +682,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     const UINTN InfoBytes = 256;  /* TaajBootInfo_t, padded */
     const UINTN NameBytes = 64;
     const UINTN LineBytes = sizeof Entries[0].CommandLine;
-    UINTN HandoffBytes = InfoBytes + NameBytes + LineBytes + RegionCapacity * sizeof(TaajMemoryRegion_t) + MapCapacity;
+    const UINTN CrashBytes = (CRASH_RECORD_MAX + 7) & ~(UINTN)7;  /* the regions after it stay 8-byte aligned */
+    const UINTN RuntimeBytes = RUNTIME_REGIONS_MAX * sizeof(TaajMemoryRegion_t);
+    UINTN HandoffBytes = InfoBytes + NameBytes + LineBytes + CrashBytes + RuntimeBytes + RegionCapacity * sizeof(TaajMemoryRegion_t) + MapCapacity;
     UINTN HandoffPages = (HandoffBytes + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE;
     EFI_PHYSICAL_ADDRESS Handoff = FOUR_GIB - 1;
     Status = BS->AllocatePages(AllocateMaxAddress, EfiLoaderData, HandoffPages, &Handoff);
@@ -672,7 +694,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     TaajBootInfo_t *Info = (TaajBootInfo_t *)(uintptr_t)Handoff;
     char *Name = (char *)(uintptr_t)(Handoff + InfoBytes);
     char *Line = (char *)(uintptr_t)(Handoff + InfoBytes + NameBytes);
-    TaajMemoryRegion_t *Regions = (TaajMemoryRegion_t *)(uintptr_t)(Handoff + InfoBytes + NameBytes + LineBytes);
+    uint8_t *Crash = (uint8_t *)(uintptr_t)(Handoff + InfoBytes + NameBytes + LineBytes);
+    TaajMemoryRegion_t *Runtime = (TaajMemoryRegion_t *)(uintptr_t)(Handoff + InfoBytes + NameBytes + LineBytes + CrashBytes);
+    TaajMemoryRegion_t *Regions = Runtime + RUNTIME_REGIONS_MAX;
     uint8_t *EfiMap = (uint8_t *)(Regions + RegionCapacity);
 
     uint64_t Entry;
@@ -687,6 +711,12 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     Info->BootMethod = TAAJ_BOOT_UEFI;
     Info->AcpiRsdp   = FindAcpi();
     Info->Smbios     = FindSmbios();
+    Info->RuntimeServices = (uint64_t)(uintptr_t)ST->RuntimeServices;
+    if (CrashSize) {
+        memcpy(Crash, CrashBody, CrashSize);
+        Info->CrashRecord     = (uint64_t)(uintptr_t)Crash;
+        Info->CrashRecordSize = CrashSize;
+    }
     FindFramebuffer(&Info->Framebuffer);
     memcpy(Name, LOADER_NAME, sizeof(LOADER_NAME));
     Info->LoaderName = (uint64_t)(uintptr_t)Name;
@@ -762,6 +792,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     /* 6: no firmware from here on. Nothing may call BS or ST. */
     Info->MemoryMap = (uint64_t)(uintptr_t)Regions;
     Info->MemoryMapCount = TranslateMemoryMap(EfiMap, MapSize, DescriptorSize, Regions);
+    Info->RuntimeRegions = (uint64_t)(uintptr_t)Runtime;
+    Info->RuntimeRegionCount = RuntimeRegions(EfiMap, MapSize, DescriptorSize, Runtime, RUNTIME_REGIONS_MAX);
 
     if (g_La57Page) EnterKernelFiveLevels(Entry, (uint64_t)(uintptr_t)Info);
     EnterKernel(Root, Entry, (uint64_t)(uintptr_t)Info);

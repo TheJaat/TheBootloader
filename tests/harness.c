@@ -355,6 +355,7 @@ int run(int argc, char **argv)
     iso_tests(real_iso);
     elf_tests(real_kernel);
     longmode_tests();
+    crashrec_tests();
 
     out("stage2 host tests: ");
     out_dec((uint32_t)checks_run);

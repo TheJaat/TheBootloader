@@ -42,6 +42,7 @@
 #include "common.h"
 #include "menu.h"
 #include "verify.h"
+#include "crashvar.h"
 
 #define KERNEL_PATH         L"\\kernel\\Image"
 
@@ -269,9 +270,26 @@ static uint32_t PutBootargs(uint8_t *New, const char *Line, uint32_t NameOffset)
     return 12 + Padded;
 }
 
+/* The last boot's crash record (K224, crashvar.h), if there was one: put
+ * in /chosen as "taaj,crash-record", its bytes as they were in the
+ * variable, after "bootargs". Its name is the string after "bootargs". */
+static uint32_t CrashRecordSize;
+
+static uint32_t PutCrashRecord(uint8_t *New, uint32_t NameOffset)
+{
+    if (!CrashRecordSize) return 0;
+    PutBe32(New, FDT_PROP);
+    PutBe32(New + 4, CrashRecordSize);
+    PutBe32(New + 8, NameOffset);
+    memcpy(New + 12, CrashBody, CrashRecordSize);
+    uint32_t Padded = (CrashRecordSize + 3) & ~3U;
+    memset(New + 12 + CrashRecordSize, 0, Padded - CrashRecordSize);
+    return 12 + Padded;
+}
+
 /* Copies the structure block from Old to New, with Line as /chosen's
- * "bootargs" (K133): put first in /chosen, any "bootargs" it had left
- * out; a /chosen made at the end of the root if there is none. Its
+ * "bootargs" (K133) unless it is empty - put first in /chosen, any
+ * "bootargs" it had left out - and the crash record after it (K224); a /chosen made at the end of the root if there is none. Its
  * name is the string at NameOffset. The tokens are walked one by one:
  * a node's name and a property's value are padded to 4 bytes. Returns
  * the new block's length, or 0 if the old one did not make sense (the
@@ -297,7 +315,8 @@ static uint32_t CopyStructure(uint8_t *New, const uint8_t *Old, uint32_t Size, c
             InChosen = Depth == 2 && N == 6 && Same(Name, "chosen", 6);
             if (InChosen) {
                 HaveChosen = 1;
-                At += PutBootargs(New + At, Line, NameOffset);
+                if (Line[0]) At += PutBootargs(New + At, Line, NameOffset);
+                At += PutCrashRecord(New + At, NameOffset + 9);
             }
             continue;
         }
@@ -307,7 +326,7 @@ static uint32_t CopyStructure(uint8_t *New, const uint8_t *Old, uint32_t Size, c
             Length = 12 + ((ValueLength + 3) & ~3U);
             if (From + Length > Size || Name >= StringsSize) return 0;
             const char *Text = (const char *)(Strings + Name);
-            if (InChosen && Depth == 2 && StringsSize - Name >= 9 && Same(Text, "bootargs", 9)) {
+            if (InChosen && Line[0] && Depth == 2 && StringsSize - Name >= 9 && Same(Text, "bootargs", 9)) {
                 From += Length; /* the old one: replaced */
                 continue;
             }
@@ -317,7 +336,8 @@ static uint32_t CopyStructure(uint8_t *New, const uint8_t *Old, uint32_t Size, c
                 PutBe32(New + At, FDT_BEGIN_NODE);
                 memcpy(New + At + 4, "chosen\0\0", 8);
                 At += 12;
-                At += PutBootargs(New + At, Line, NameOffset);
+                if (Line[0]) At += PutBootargs(New + At, Line, NameOffset);
+                At += PutCrashRecord(New + At, NameOffset + 9);
                 PutBe32(New + At, FDT_END_NODE);
                 At += 4;
                 HaveChosen = 1;
@@ -366,7 +386,7 @@ static uint32_t WriteDeviceTree(uint8_t *New, const uint8_t *Old, const Range *R
      * is a multiple of 8), then the strings. */
     PutBe32(New + FDT_RESERVED_OFFSET, FDT_HEADER_SIZE);
     PutBe32(New + FDT_STRUCT_OFFSET, At);
-    uint32_t Copied = Line[0] ? CopyStructure(New + At, Old + Struct, StructSize, Line, StringsSize, Old + Strings, StringsSize) : 0;
+    uint32_t Copied = (Line[0] || CrashRecordSize) ? CopyStructure(New + At, Old + Struct, StructSize, Line, StringsSize, Old + Strings, StringsSize) : 0;
     if (Copied == 0) {
         memcpy(New + At, Old + Struct, StructSize);
         Copied = StructSize;
@@ -376,12 +396,15 @@ static uint32_t WriteDeviceTree(uint8_t *New, const uint8_t *Old, const Range *R
     PutBe32(New + FDT_STRINGS_OFFSET, At);
     memcpy(New + At, Old + Strings, StringsSize);
     At += StringsSize;
-    if (Line[0]) {
-        /* The property's name, after the old strings (unused if the
+    if (Line[0] || CrashRecordSize) {
+        /* The properties' names, after the old strings (unused if the
          * structure could not be walked, and was copied as it was). */
         memcpy(New + At, "bootargs", 9);
         At += 9;
         StringsSize += 9;
+        memcpy(New + At, "taaj,crash-record", 18);
+        At += 18;
+        StringsSize += 18;
     }
     PutBe32(New + FDT_STRINGS_SIZE, StringsSize);
     PutBe32(New + FDT_TOTAL_SIZE, At);
@@ -523,6 +546,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     if (!KernelAllowed(KernelPath, File, FileSize, Secure))
         FAIL(L"the kernel is not signed by this loader's key", EFI_SECURITY_VIOLATION);
     MeasureKernel(File, FileSize);
+    /* The last boot's crash (K224, crashvar.h): into /chosen below. */
+    CrashRecordSize = CrashTake();
+    if (LineHas(CommandLine, "crashrec=plant")) CrashPlant();
     uint64_t Kernel, KernelSize;
     Status = LoadImage(File, FileSize, &Kernel, &KernelSize);
     if (EFI_ERROR(Status)) FAIL(L"cannot load the kernel", Status);
@@ -556,7 +582,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
 
     /* And room for /chosen and its bootargs (a command line is 127
      * bytes at most) and the property's name. */
-    UINTN NewTreeCapacity = TreeSize + RangeCapacity * 16 + 16 + 256;
+    UINTN NewTreeCapacity = TreeSize + RangeCapacity * 16 + 16 + 256 + 12 + CRASH_RECORD_MAX + 4 + 18;
     UINTN NewTreePages = (NewTreeCapacity + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE;
     EFI_PHYSICAL_ADDRESS NewTree = 0;
     Status = BS->AllocatePages(AllocateAnyPages, EfiLoaderData, NewTreePages, &NewTree);

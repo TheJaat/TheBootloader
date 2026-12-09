@@ -30,7 +30,7 @@
 
 /* ---- the firmware's variables -------------------------------------- */
 
-/* The runtime services, as far as GetVariable (UEFI 2.10, 8.1): the
+/* The runtime services, as far as SetVariable (UEFI 2.10, 8.1): the
  * system table has them as `void *`. */
 typedef struct {
     EFI_TABLE_HEADER Hdr;
@@ -41,6 +41,9 @@ typedef struct {
     void *SetVirtualAddressMap;
     void *ConvertPointer;
     EFI_STATUS (EFIAPI *GetVariable)(CHAR16 *Name, EFI_GUID *Vendor, uint32_t *Attributes, UINTN *DataSize, void *Data);
+    void *GetNextVariableName;
+    /* The crash record's (K224, crashvar.h): deleted with a size of 0. */
+    EFI_STATUS (EFIAPI *SetVariable)(CHAR16 *Name, EFI_GUID *Vendor, uint32_t Attributes, UINTN DataSize, void *Data);
 } TAAJ_RUNTIME_SERVICES;
 
 #define EFI_GLOBAL_VARIABLE_GUID \

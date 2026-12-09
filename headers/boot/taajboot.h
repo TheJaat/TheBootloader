@@ -65,6 +65,12 @@
  * once the kernel no longer needs any of it. */
 #define TAAJ_MEMORY_LOADER      6
 
+/* The kinds of the runtime services' regions (K224): their code, their
+ * data, and the devices they reach (a variable store's flash). */
+#define TAAJ_RUNTIME_CODE 1
+#define TAAJ_RUNTIME_DATA 2
+#define TAAJ_RUNTIME_MMIO 3
+
 typedef struct _TaajMemoryRegion {
     uint64_t Base;
     uint64_t Length;
@@ -114,13 +120,30 @@ typedef struct _TaajBootInfo {
      * loader goes on without it. */
     uint64_t Smbios;            /* 136  physical SMBIOS entry point;
                                         0 = the kernel looks for one     */
-} TaajBootInfo_t;                               /* 144 bytes */
+
+    /* Added with K224 (TheTaaJ crash-rec-1); a kernel reads them only
+     * when Size says they are there. The last boot's crash record
+     * (uefi/crashrec.h), checked by the loader and taken out of the
+     * firmware's variable - in the loader's own memory, to be copied: */
+    uint64_t CrashRecord;       /* 144  physical; 0 = none                */
+    uint32_t CrashRecordSize;   /* 152  bytes, the whole record           */
+    /* The firmware's runtime services, for a kernel that writes the next
+     * record with SetVariable. The table, and the memory they use, which
+     * must be mapped where it is (the loader does not move them with
+     * SetVirtualAddressMap): their code and data are in the memory map
+     * as reserved, never handed out. */
+    uint32_t RuntimeRegionCount;/* 156                                   */
+    uint64_t RuntimeServices;   /* 160  physical EFI_RUNTIME_SERVICES;
+                                        0 = none (BIOS)                  */
+    uint64_t RuntimeRegions;    /* 168  physical TaajMemoryRegion_t[],
+                                        Type a TAAJ_RUNTIME_*            */
+} TaajBootInfo_t;                               /* 176 bytes */
 
 /* The same promise the Rust side makes, checked here too: if a field
  * is ever added in the middle, both sides fail to compile. The Rust
- * mirror is the first 136 bytes; `smbios()` reads the field after
- * them. */
-typedef char TaajBootInfoSizeCheck[(sizeof(TaajBootInfo_t) == 144) ? 1 : -1];
+ * mirror is the first 136 bytes; `smbios()`, `crash_record()` and
+ * `runtime_services()` read the fields after them. */
+typedef char TaajBootInfoSizeCheck[(sizeof(TaajBootInfo_t) == 176) ? 1 : -1];
 typedef char TaajFramebufferSizeCheck[(sizeof(TaajFramebuffer_t) == 32) ? 1 : -1];
 typedef char TaajMemoryRegionSizeCheck[(sizeof(TaajMemoryRegion_t) == 24) ? 1 : -1];
 

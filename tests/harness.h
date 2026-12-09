@@ -121,5 +121,6 @@ void memory_map_default(void);
 void iso_tests(const char *real_iso);
 void elf_tests(const char *real_kernel);
 void longmode_tests(void);
+void crashrec_tests(void);
 
 #endif
