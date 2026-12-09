@@ -332,6 +332,27 @@ static uint64_t FindAcpi(void)
     return Found;
 }
 
+/* SMBIOS's entry point (TheTaaJ K227): what the firmware says the
+ * machine is. Version 3's (a 64-bit table address) if the firmware has
+ * both. 0 if neither: the kernel then looks where a BIOS leaves one. */
+static uint64_t FindSmbios(void)
+{
+    EFI_GUID Smbios3 = { 0xf2fd1544, 0x9794, 0x4a2c, { 0x99, 0x2e, 0xe5, 0xbb, 0xcf, 0x20, 0xe3, 0x94 } };
+    EFI_GUID Smbios  = { 0xeb9d2d31, 0x2d88, 0x11d3, { 0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d } };
+    uint64_t Found = 0;
+
+    for (UINTN i = 0; i < ST->NumberOfTableEntries; i++) {
+        EFI_CONFIGURATION_TABLE *Table = &ST->ConfigurationTable[i];
+        if (GuidEqual(&Table->VendorGuid, &Smbios3)) {
+            return (uint64_t)(uintptr_t)Table->VendorTable;
+        }
+        if (GuidEqual(&Table->VendorGuid, &Smbios)) {
+            Found = (uint64_t)(uintptr_t)Table->VendorTable;
+        }
+    }
+    return Found;
+}
+
 /* ---- page tables ---------------------------------------------------------- */
 
 /* Like the BIOS loader's tables, all 2 MiB pages:
@@ -665,6 +686,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     Info->Size       = sizeof(TaajBootInfo_t);
     Info->BootMethod = TAAJ_BOOT_UEFI;
     Info->AcpiRsdp   = FindAcpi();
+    Info->Smbios     = FindSmbios();
     FindFramebuffer(&Info->Framebuffer);
     memcpy(Name, LOADER_NAME, sizeof(LOADER_NAME));
     Info->LoaderName = (uint64_t)(uintptr_t)Name;

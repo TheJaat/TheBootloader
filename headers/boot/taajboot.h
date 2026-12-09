@@ -108,11 +108,19 @@ typedef struct _TaajBootInfo {
     TaajFramebuffer_t Framebuffer; /* 96                                 */
 
     uint64_t LoaderName;        /* 128  physical C string                */
-} TaajBootInfo_t;                               /* 136 bytes */
+
+    /* Added after the first 136 bytes (TheTaaJ K227): a kernel reads it
+     * only when Size says it is there, so a kernel started by an older
+     * loader goes on without it. */
+    uint64_t Smbios;            /* 136  physical SMBIOS entry point;
+                                        0 = the kernel looks for one     */
+} TaajBootInfo_t;                               /* 144 bytes */
 
 /* The same promise the Rust side makes, checked here too: if a field
- * is ever added in the middle, both sides fail to compile. */
-typedef char TaajBootInfoSizeCheck[(sizeof(TaajBootInfo_t) == 136) ? 1 : -1];
+ * is ever added in the middle, both sides fail to compile. The Rust
+ * mirror is the first 136 bytes; `smbios()` reads the field after
+ * them. */
+typedef char TaajBootInfoSizeCheck[(sizeof(TaajBootInfo_t) == 144) ? 1 : -1];
 typedef char TaajFramebufferSizeCheck[(sizeof(TaajFramebuffer_t) == 32) ? 1 : -1];
 typedef char TaajMemoryRegionSizeCheck[(sizeof(TaajMemoryRegion_t) == 24) ? 1 : -1];
 
