@@ -34,6 +34,7 @@
 #include "ab.h"
 #include "verify.h"
 #include "crashvar.h"
+#include "runtime.h"
 
 #define KERNEL_PATH         L"\\kernel\\kernel.elf"
 #define LOADER_NAME         "TheTaaJBoot"   /* the kernel adds "(UEFI)" from BootMethod */
@@ -432,8 +433,6 @@ static uint32_t TranslateType(uint32_t EfiType)
  * calls SetVariable, which must map it where it is (this loader does not
  * call SetVirtualAddressMap: the firmware keeps its physical addresses).
  * At most Max; returns how many. */
-#define EFI_MEMORY_RUNTIME (1ULL << 63)
-#define RUNTIME_REGIONS_MAX 64
 static uint32_t RuntimeRegions(const uint8_t *Map, UINTN MapSize, UINTN DescriptorSize,
                                TaajMemoryRegion_t *Out, uint32_t Max)
 {
@@ -441,9 +440,7 @@ static uint32_t RuntimeRegions(const uint8_t *Map, UINTN MapSize, UINTN Descript
     for (UINTN Offset = 0; Offset + DescriptorSize <= MapSize && Count < Max; Offset += DescriptorSize) {
         const EFI_MEMORY_DESCRIPTOR *D = (const EFI_MEMORY_DESCRIPTOR *)(Map + Offset);
         if (!(D->Attribute & EFI_MEMORY_RUNTIME)) continue;
-        uint32_t Kind = D->Type == EfiRuntimeServicesCode ? TAAJ_RUNTIME_CODE
-                      : (D->Type == EfiMemoryMappedIO || D->Type == EfiMemoryMappedIOPortSpace) ? TAAJ_RUNTIME_MMIO
-                      : TAAJ_RUNTIME_DATA;
+        uint32_t Kind = RuntimeKind(D->Type);
         Out[Count].Base = D->PhysicalStart;
         Out[Count].Length = D->NumberOfPages * EFI_PAGE_SIZE;
         Out[Count].Type = Kind;

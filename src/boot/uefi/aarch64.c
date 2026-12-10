@@ -17,7 +17,10 @@
  *   4. take the final memory map and exit boot services
  *   5. write a copy of the device tree that also lists the memory the
  *      firmware keeps for itself - and the chosen command line, as
- *      /chosen's "bootargs", where an AArch64 kernel looks for it
+ *      /chosen's "bootargs", where an AArch64 kernel looks for it; the
+ *      last boot's crash record ("taaj,crash-record") and the runtime
+ *      services' table and memory ("taaj,efi-runtime"), for a kernel
+ *      that writes the next one itself (K224)
  *   6. turn the MMU off and jump
  *
  * Step 5 is what a UEFI machine adds. The device tree says where the
@@ -26,7 +29,8 @@
  * firmware's memory map says which. The kernel does not read that map;
  * it reads the tree. So the map's "keep out" ranges are written into
  * the tree's own list of reserved memory, which the kernel already
- * honours. The kernel stays ignorant of UEFI.
+ * honours. The kernel stays ignorant of UEFI - but for one service it
+ * may call when it stops: SetVariable, through "taaj,efi-runtime".
  *
  * Step 6 undoes what UEFI did for us. Firmware runs its applications
  * with the MMU and the caches on, every address mapped to itself. The
@@ -43,6 +47,8 @@
 #include "menu.h"
 #include "verify.h"
 #include "crashvar.h"
+#include "taajboot.h"
+#include "runtime.h"
 
 #define KERNEL_PATH         L"\\kernel\\Image"
 
@@ -287,9 +293,49 @@ static uint32_t PutCrashRecord(uint8_t *New, uint32_t NameOffset)
     return 12 + Padded;
 }
 
+/* The firmware's runtime services, for a kernel that writes TaajCrash
+ * itself (K224): put in /chosen as "taaj,efi-runtime" - big-endian, the
+ * address of the runtime services table, then for each region the
+ * firmware marks EFI_MEMORY_RUNTIME its base, length and kind
+ * (TAAJ_RUNTIME_*), 8 bytes each. Made from the final memory map, after
+ * ExitBootServices: it only computes. Its name is the string after
+ * "taaj,crash-record". With no table, nothing is put. */
+static uint64_t RuntimeTable;
+static uint8_t RuntimeProperty[8 + 24 * RUNTIME_REGIONS_MAX];
+static uint32_t RuntimeSize;
+
+static void MakeRuntimeProperty(const uint8_t *Map, UINTN MapSize, UINTN DescriptorSize)
+{
+    RuntimeSize = 0;
+    if (!RuntimeTable) return;
+    PutBe64(RuntimeProperty, RuntimeTable);
+    uint32_t At = 8;
+    for (UINTN Offset = 0; Offset + DescriptorSize <= MapSize && At + 24 <= sizeof RuntimeProperty; Offset += DescriptorSize) {
+        const EFI_MEMORY_DESCRIPTOR *D = (const EFI_MEMORY_DESCRIPTOR *)(Map + Offset);
+        if (!(D->Attribute & EFI_MEMORY_RUNTIME) || D->NumberOfPages == 0) continue;
+        PutBe64(RuntimeProperty + At, D->PhysicalStart);
+        PutBe64(RuntimeProperty + At + 8, D->NumberOfPages * EFI_PAGE_SIZE);
+        PutBe64(RuntimeProperty + At + 16, RuntimeKind(D->Type));
+        At += 24;
+    }
+    RuntimeSize = At;
+}
+
+static uint32_t PutRuntime(uint8_t *New, uint32_t NameOffset)
+{
+    if (!RuntimeSize) return 0;
+    PutBe32(New, FDT_PROP);
+    PutBe32(New + 4, RuntimeSize);
+    PutBe32(New + 8, NameOffset);
+    memcpy(New + 12, RuntimeProperty, RuntimeSize); /* a multiple of 8: no padding */
+    return 12 + RuntimeSize;
+}
+
 /* Copies the structure block from Old to New, with Line as /chosen's
  * "bootargs" (K133) unless it is empty - put first in /chosen, any
- * "bootargs" it had left out - and the crash record after it (K224); a /chosen made at the end of the root if there is none. Its
+ * "bootargs" it had left out - and the crash record and the runtime
+ * services after it (K224); a /chosen made at the end of the root if
+ * there is none. Its
  * name is the string at NameOffset. The tokens are walked one by one:
  * a node's name and a property's value are padded to 4 bytes. Returns
  * the new block's length, or 0 if the old one did not make sense (the
@@ -317,6 +363,7 @@ static uint32_t CopyStructure(uint8_t *New, const uint8_t *Old, uint32_t Size, c
                 HaveChosen = 1;
                 if (Line[0]) At += PutBootargs(New + At, Line, NameOffset);
                 At += PutCrashRecord(New + At, NameOffset + 9);
+                At += PutRuntime(New + At, NameOffset + 9 + 18);
             }
             continue;
         }
@@ -338,6 +385,7 @@ static uint32_t CopyStructure(uint8_t *New, const uint8_t *Old, uint32_t Size, c
                 At += 12;
                 if (Line[0]) At += PutBootargs(New + At, Line, NameOffset);
                 At += PutCrashRecord(New + At, NameOffset + 9);
+                At += PutRuntime(New + At, NameOffset + 9 + 18);
                 PutBe32(New + At, FDT_END_NODE);
                 At += 4;
                 HaveChosen = 1;
@@ -386,7 +434,7 @@ static uint32_t WriteDeviceTree(uint8_t *New, const uint8_t *Old, const Range *R
      * is a multiple of 8), then the strings. */
     PutBe32(New + FDT_RESERVED_OFFSET, FDT_HEADER_SIZE);
     PutBe32(New + FDT_STRUCT_OFFSET, At);
-    uint32_t Copied = (Line[0] || CrashRecordSize) ? CopyStructure(New + At, Old + Struct, StructSize, Line, StringsSize, Old + Strings, StringsSize) : 0;
+    uint32_t Copied = (Line[0] || CrashRecordSize || RuntimeSize) ? CopyStructure(New + At, Old + Struct, StructSize, Line, StringsSize, Old + Strings, StringsSize) : 0;
     if (Copied == 0) {
         memcpy(New + At, Old + Struct, StructSize);
         Copied = StructSize;
@@ -396,7 +444,7 @@ static uint32_t WriteDeviceTree(uint8_t *New, const uint8_t *Old, const Range *R
     PutBe32(New + FDT_STRINGS_OFFSET, At);
     memcpy(New + At, Old + Strings, StringsSize);
     At += StringsSize;
-    if (Line[0] || CrashRecordSize) {
+    if (Line[0] || CrashRecordSize || RuntimeSize) {
         /* The properties' names, after the old strings (unused if the
          * structure could not be walked, and was copied as it was). */
         memcpy(New + At, "bootargs", 9);
@@ -405,6 +453,9 @@ static uint32_t WriteDeviceTree(uint8_t *New, const uint8_t *Old, const Range *R
         memcpy(New + At, "taaj,crash-record", 18);
         At += 18;
         StringsSize += 18;
+        memcpy(New + At, "taaj,efi-runtime", 17);
+        At += 17;
+        StringsSize += 17;
     }
     PutBe32(New + FDT_STRINGS_SIZE, StringsSize);
     PutBe32(New + FDT_TOTAL_SIZE, At);
@@ -582,7 +633,11 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
 
     /* And room for /chosen and its bootargs (a command line is 127
      * bytes at most) and the property's name. */
-    UINTN NewTreeCapacity = TreeSize + RangeCapacity * 16 + 16 + 256 + 12 + CRASH_RECORD_MAX + 4 + 18;
+    UINTN NewTreeCapacity = TreeSize + RangeCapacity * 16 + 16 + 256 + 12 + CRASH_RECORD_MAX + 4 + 18
+                          + 12 + sizeof RuntimeProperty + 17;
+    /* The runtime services (K224), for the kernel's SetVariable: the
+     * table's address does not change at ExitBootServices. */
+    RuntimeTable = (uint64_t)(uintptr_t)ST->RuntimeServices;
     UINTN NewTreePages = (NewTreeCapacity + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE;
     EFI_PHYSICAL_ADDRESS NewTree = 0;
     Status = BS->AllocatePages(AllocateAnyPages, EfiLoaderData, NewTreePages, &NewTree);
@@ -633,6 +688,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
 
     /* 5: no firmware from here on. Nothing may call BS or ST. */
     Count = KeepOutRanges(EfiMap, MapSize, DescriptorSize, Ranges);
+    MakeRuntimeProperty(EfiMap, MapSize, DescriptorSize);
     uint32_t NewTreeSize = WriteDeviceTree((uint8_t *)(uintptr_t)NewTree, Tree, Ranges, Count, CommandLine);
 
     /* 6. */
