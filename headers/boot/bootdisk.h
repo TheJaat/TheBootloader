@@ -117,4 +117,83 @@ static inline uint32_t BootDiskFromDevicePath(const uint8_t *Path, uint32_t Limi
     return TAAJ_BOOT_DISK_NONE;
 }
 
+/* The TaajFS volume id (TheTaaJ K78, usb-volid-1; TaajFS version 20,
+ * volid-1): 16 bytes in the volume's own superblock, so the system's
+ * volume is known wherever it is copied or moved - not only by the disk
+ * it was on. Two superblock slots: block 0 and block 1 of the volume
+ * (TaajFS blocks are 4096 bytes: slot 1 is 8 sectors on). Each slot's
+ * first sector:
+ *
+ *     0  magic "JAFS" (0x5346414A, little-endian)
+ *     4  version, u32 LE: 20 or more
+ *     8  block size, u32 LE: 4096
+ *    16  generation, u32 LE: the live slot has the higher
+ *    28  features, u32 LE: bit 4 (0x10), "a volume id"
+ *    72  the id, 16 bytes (all zeroes: none)
+ *    88  CRC-32 (zlib's, IEEE) of bytes 0-87
+ *
+ * A slot whose CRC does not hold is not trusted (the CRC covers the
+ * magic, generation and features too): the other slot is used. Of two
+ * that hold, the higher generation's. Read only - the loader never
+ * writes the volume. */
+#define TAAJFS_MAGIC            0x5346414Au
+#define TAAJFS_VOLUME_ID_VERSION 20u
+#define TAAJFS_BLOCK_SIZE       4096u
+#define TAAJFS_FEATURE_VOLUME_ID 0x10u
+#define TAAJFS_VOLUME_ID_AT     72
+#define TAAJFS_VOLUME_ID_CHECK  88
+/* Slot 1's first sector, counted from the volume's first. */
+#define TAAJFS_SLOT1_SECTOR     (TAAJFS_BLOCK_SIZE / 512)
+
+static inline uint32_t BootDiskLe32(const uint8_t *At)
+{
+    return At[0] | (uint32_t)At[1] << 8 | (uint32_t)At[2] << 16 | (uint32_t)At[3] << 24;
+}
+
+/* zlib's CRC-32 (IEEE, reflected, 0xEDB88320), a bit at a time: 88
+ * bytes, twice, once a boot. */
+static inline uint32_t BootDiskCrc32(const uint8_t *Bytes, uint32_t Length)
+{
+    uint32_t Crc = 0xFFFFFFFFu;
+    for (uint32_t i = 0; i < Length; i++) {
+        Crc ^= Bytes[i];
+        for (int Bit = 0; Bit < 8; Bit++)
+            Crc = (Crc & 1) ? (Crc >> 1) ^ 0xEDB88320u : Crc >> 1;
+    }
+    return ~Crc;
+}
+
+/* One slot's id, if it has one that holds: 1 with `Id` and
+ * `*Generation` filled; 0 if not (not TaajFS, older than version 20,
+ * no feature bit, zeroes, or the CRC does not hold). */
+static inline int BootDiskSlotVolumeId(const uint8_t *Sector, uint8_t Id[16], uint32_t *Generation)
+{
+    if (!Sector) return 0;
+    if (BootDiskLe32(Sector) != TAAJFS_MAGIC) return 0;
+    if (BootDiskLe32(Sector + 4) < TAAJFS_VOLUME_ID_VERSION) return 0;
+    if (BootDiskLe32(Sector + 8) != TAAJFS_BLOCK_SIZE) return 0;
+    if (!(BootDiskLe32(Sector + 28) & TAAJFS_FEATURE_VOLUME_ID)) return 0;
+    if (BootDiskCrc32(Sector, TAAJFS_VOLUME_ID_CHECK) != BootDiskLe32(Sector + TAAJFS_VOLUME_ID_CHECK)) return 0;
+    if (BootDiskAllZero(Sector + TAAJFS_VOLUME_ID_AT, 16)) return 0;
+    BootDiskCopy(Id, Sector + TAAJFS_VOLUME_ID_AT, 16);
+    *Generation = BootDiskLe32(Sector + 16);
+    return 1;
+}
+
+/* The volume's id from its two slots' first sectors (either may be 0:
+ * not read): 1 with `Id` filled, 0 with `Id` zeroed if neither slot
+ * has one that holds. */
+static inline int BootDiskVolumeId(const uint8_t *Slot0, const uint8_t *Slot1, uint8_t Id[16])
+{
+    uint8_t Id0[16], Id1[16];
+    uint32_t Gen0 = 0, Gen1 = 0;
+    int Has0 = BootDiskSlotVolumeId(Slot0, Id0, &Gen0);
+    int Has1 = BootDiskSlotVolumeId(Slot1, Id1, &Gen1);
+    BootDiskCopy(Id, 0, 0);
+    if (Has0 && (!Has1 || Gen0 >= Gen1)) BootDiskCopy(Id, Id0, 16);
+    else if (Has1) BootDiskCopy(Id, Id1, 16);
+    else return 0;
+    return 1;
+}
+
 #endif /* __BOOTDISK_H__ */

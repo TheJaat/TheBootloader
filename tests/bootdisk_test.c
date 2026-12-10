@@ -15,6 +15,75 @@ static void clear(uint8_t *Bytes, uint32_t Length)
     for (uint32_t i = 0; i < Length; i++) Bytes[i] = 0;
 }
 
+/* A TaajFS superblock slot's first sector: version, generation,
+ * features, the id (bytes 72-87, each `Fill` + its place), and its CRC
+ * at 88 - as volid-1's tfstool writes it. */
+static void slot(uint8_t *Sector, uint32_t Version, uint32_t Generation, uint32_t Features, uint8_t Fill)
+{
+    clear(Sector, 512);
+    uint32_t Words[8] = { TAAJFS_MAGIC, Version, TAAJFS_BLOCK_SIZE, 1000, Generation, 2, 0, Features };
+    for (int w = 0; w < 8; w++)
+        for (int b = 0; b < 4; b++) Sector[4 * w + b] = (uint8_t)(Words[w] >> (8 * b));
+    for (int i = 0; i < 16; i++) Sector[TAAJFS_VOLUME_ID_AT + i] = Fill ? (uint8_t)(Fill + i) : 0;
+    uint32_t Crc = BootDiskCrc32(Sector, TAAJFS_VOLUME_ID_CHECK);
+    for (int b = 0; b < 4; b++) Sector[TAAJFS_VOLUME_ID_CHECK + b] = (uint8_t)(Crc >> (8 * b));
+}
+
+static void volume_id_tests(void)
+{
+    static uint8_t A[512], B[512];
+    uint8_t Id[16];
+    /* zlib's CRC-32: the standard check value. */
+    CHECK(BootDiskCrc32((const uint8_t *)"123456789", 9) == 0xCBF43926u, "the CRC is not zlib's");
+
+    /* Both slots alike: the id. */
+    slot(A, 20, 7, 0x10, 0x40);
+    slot(B, 20, 6, 0x10, 0x40);
+    CHECK(BootDiskVolumeId(A, B, Id) == 1 && Id[0] == 0x40 && Id[15] == 0x4F, "a volume id in both slots not read");
+    /* The higher generation's, whichever slot it is in. */
+    slot(B, 20, 8, 0x10, 0x80);
+    CHECK(BootDiskVolumeId(A, B, Id) == 1 && Id[0] == 0x80, "slot 1's higher generation not taken");
+    slot(A, 20, 9, 0x10, 0x20);
+    CHECK(BootDiskVolumeId(A, B, Id) == 1 && Id[0] == 0x20, "slot 0's higher generation not taken");
+    /* A bad CRC: that slot is not trusted, the other one is - even
+     * with the lower generation. A byte of the id changed, then the
+     * generation (the CRC covers it). */
+    A[TAAJFS_VOLUME_ID_AT + 3] ^= 1;
+    CHECK(BootDiskVolumeId(A, B, Id) == 1 && Id[0] == 0x80, "an id whose CRC fails trusted");
+    slot(A, 20, 9, 0x10, 0x20);
+    A[16] ^= 0x40;
+    CHECK(BootDiskVolumeId(A, B, Id) == 1 && Id[0] == 0x80, "a generation the CRC does not cover trusted");
+    B[TAAJFS_VOLUME_ID_CHECK] ^= 1;
+    CHECK(BootDiskVolumeId(A, B, Id) == 0 && BootDiskAllZero(Id, 16), "neither slot holds, but an id given");
+    /* No feature bit, an older version, another block size, not
+     * TaajFS, zeroes: no id (the CRC itself holding). */
+    slot(A, 20, 1, 0x00, 0x40);
+    CHECK(BootDiskVolumeId(A, 0, Id) == 0, "an id without the feature bit");
+    slot(A, 19, 1, 0x10, 0x40);
+    CHECK(BootDiskVolumeId(A, 0, Id) == 0, "an id at version 19");
+    slot(A, 20, 1, 0x10, 0);
+    CHECK(BootDiskVolumeId(A, 0, Id) == 0, "all zeroes taken for an id");
+    slot(A, 20, 1, 0x10, 0x40);
+    A[8] = 0; A[9] = 0x20;  /* 8192: not TaajFS's block */
+    CHECK(BootDiskVolumeId(A, 0, Id) == 0, "another block size's slot trusted");
+    slot(A, 20, 1, 0x10, 0x40);
+    A[0] ^= 0xFF;
+    CHECK(BootDiskVolumeId(A, 0, Id) == 0, "a slot that is not TaajFS");
+    /* One slot unread (0), the other good. */
+    slot(B, 21, 3, 0x10 | 0x8, 0x55);
+    CHECK(BootDiskVolumeId(0, B, Id) == 1 && Id[0] == 0x55, "slot 1 alone not read; later versions and other features kept");
+    CHECK(BootDiskVolumeId(0, 0, Id) == 0, "nothing read, an id given");
+
+    /* A slot made by Python's zlib (as usb's test has it), not by this
+     * file's CRC: the same CRC as volid-1's tfstool. */
+    static const uint8_t Zlib[92] = {
+        0x4a,0x41,0x46,0x53, 0x14,0,0,0, 0,0x10,0,0, 0,0x08,0,0, 5,0,0,0, 2,0,0,0, 0,0,0,0, 0x10,0,0,0,
+        [72] = 0xa0,0xa1,0xa2,0xa3,0xa4,0xa5,0xa6,0xa7,0xa8,0xa9,0xaa,0xab,0xac,0xad,0xae,0xaf, 0x8b,0x29,0x19,0x72 };
+    clear(A, 512);
+    for (int i = 0; i < 92; i++) A[i] = Zlib[i];
+    CHECK(BootDiskVolumeId(A, 0, Id) == 1 && Id[0] == 0xA0 && Id[15] == 0xAF, "a slot zlib checked not read");
+}
+
 void bootdisk_tests(void)
 {
     uint8_t Id[16];
@@ -95,4 +164,7 @@ void bootdisk_tests(void)
     CHECK(__builtin_offsetof(TaajBootInfo_t, BootDiskKind) == 176, "BootDiskKind at 176");
     CHECK(__builtin_offsetof(TaajBootInfo_t, BootDiskLength) == 180, "BootDiskLength at 180");
     CHECK(__builtin_offsetof(TaajBootInfo_t, BootDiskId) == 184, "BootDiskId at 184");
+
+    /* The TaajFS volume id (usb-volid-1). */
+    volume_id_tests();
 }
