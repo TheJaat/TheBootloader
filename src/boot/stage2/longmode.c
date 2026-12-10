@@ -18,6 +18,10 @@
 #include <print.h>
 #include <mem.h>
 #include <boot/taajboot.h>
+#include <boot/bootdisk.h>
+
+/* bios_disk.c: the boot disk's first two 512-byte sectors (K78). */
+extern int read_disk_start(unsigned char *buffer);
 
 /* ---- what the rest of stage 2 left for us ------------------------ */
 
@@ -291,6 +295,20 @@ static void FillFramebuffer(const uint8_t *BootHeader, const uint8_t *Vbe)
     Fb->BlueShift  = Vbe[VBE_RED_SIZE + 5];
 }
 
+/* The disk the BIOS booted from, as written on it (K78): its MBR
+ * signature or GPT disk GUID, for the USB stick driver to tell the
+ * system's stick from the others. None from a CD, an unreadable first
+ * sector, or a disk with none. */
+static uint8_t DiskStart[1024];
+
+static void FillBootDisk(void)
+{
+    uint32_t Length;
+    if (read_disk_start(DiskStart) != 0) return;
+    g_bootInfo.BootDiskKind = BootDiskFromSectors(DiskStart, DiskStart + 512, g_bootInfo.BootDiskId, &Length);
+    g_bootInfo.BootDiskLength = Length;
+}
+
 /* prepare_long_mode
  * Called from stage2.asm (cdecl) with the addresses of its MultiBoot
  * structure and VBE mode-info block. Returns the physical address of
@@ -326,6 +344,7 @@ uint32_t prepare_long_mode(const uint8_t *BootHeader, const uint8_t *VbeModeInfo
     /* "slot=a" or "slot=b" from an installed disk's boot.state (fat.c,
      * K132): the kernel hands it to init, which marks that kernel good. */
     if (g_commandLine[0]) g_bootInfo.CommandLine = (uint32_t)g_commandLine;
+    FillBootDisk();
 
     BuildPageTables();
     g_la57 = FiveLevelsSupported();

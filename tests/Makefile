@@ -24,7 +24,7 @@ UNDER_TEST = ISO9660FS mem elf bios_disk
 TEST_FLAGS = $(GCC_FLAGS) -Wall -Wno-pointer-sign -Wno-discarded-qualifiers -O1 -g
 
 OBJ = $(addprefix $(BUILD)/,$(addsuffix .o,$(UNDER_TEST))) \
-      $(BUILD)/harness.o $(BUILD)/iso_test.o $(BUILD)/elf_test.o $(BUILD)/longmode_test.o $(BUILD)/crashrec_test.o
+      $(BUILD)/harness.o $(BUILD)/iso_test.o $(BUILD)/elf_test.o $(BUILD)/longmode_test.o $(BUILD)/crashrec_test.o $(BUILD)/bootdisk_test.o
 PROGRAM = $(BUILD)/stage2-tests
 
 .PHONY: all run clean
@@ -36,7 +36,7 @@ $(BUILD):
 $(BUILD)/%.o: $(STAGE2)/%.c | $(BUILD)
 	$(CC) $(GCC_FLAGS) $(INCLUDES) -c $< -o $@
 
-$(BUILD)/%.o: %.c harness.h $(STAGE2)/longmode.c $(ROOT_DIR)/src/boot/uefi/crashrec.h | $(BUILD)
+$(BUILD)/%.o: %.c harness.h $(STAGE2)/longmode.c $(ROOT_DIR)/src/boot/uefi/crashrec.h $(ROOT_DIR)/headers/boot/bootdisk.h | $(BUILD)
 	$(CC) $(TEST_FLAGS) $(INCLUDES) -c $< -o $@
 
 # Linked far above stage 2's addresses (Linux's usual 0x08048000), so

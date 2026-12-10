@@ -72,3 +72,21 @@ int read_sectors(unsigned int lba, unsigned int count, unsigned char *buffer) {
 int read_sector(unsigned int lba, unsigned char *buffer) {
     return read_sectors(lba, 1, buffer);
 }
+
+/* The boot disk's first two sectors - its MBR and, on a GPT disk, the
+ * GPT header - into `buffer` (1024 bytes), for its identity (K78,
+ * bootdisk.h). Only a disk of 512-byte sectors: a CD's first sectors
+ * are ISO 9660's system area, its "MBR" the hybrid image's, which
+ * describes the stick it was written to, not the CD. 0, or -1: a CD, or
+ * the BIOS could not read them - then the disk has no identity, and the
+ * stick driver never chooses a disk by it. */
+int read_disk_start(unsigned char *buffer) {
+    if (wDiskSectorSize != 512) return -1;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (bios_read(0, 2) == 0) {
+            memcpy(buffer, BIOS_BUFFER, 1024);
+            return 0;
+        }
+    }
+    return -1;
+}

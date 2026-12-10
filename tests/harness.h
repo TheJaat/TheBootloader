@@ -122,5 +122,6 @@ void iso_tests(const char *real_iso);
 void elf_tests(const char *real_kernel);
 void longmode_tests(void);
 void crashrec_tests(void);
+void bootdisk_tests(void);
 
 #endif

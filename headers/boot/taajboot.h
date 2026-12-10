@@ -137,13 +137,28 @@ typedef struct _TaajBootInfo {
                                         0 = none (BIOS)                  */
     uint64_t RuntimeRegions;    /* 168  physical TaajMemoryRegion_t[],
                                         Type a TAAJ_RUNTIME_*            */
-} TaajBootInfo_t;                               /* 176 bytes */
+
+    /* Added with TheTaaJ K78 (usb-disk-2); a kernel reads them only
+     * when Size says they are there. The disk this system booted from,
+     * as written on it - not where it was found (the firmware's order
+     * of disks is no identity): the MBR's disk signature (4 bytes) or
+     * GPT's disk GUID (16), as headers/boot/bootdisk.h reads them. A
+     * USB stick driver picks the system's disk by it. */
+    uint32_t BootDiskKind;      /* 176  TAAJ_BOOT_DISK_*; NONE = not
+                                        known (a CD, a disk without one) */
+    uint32_t BootDiskLength;    /* 180  bytes of BootDiskId used: 4, 16  */
+    uint8_t  BootDiskId[16];    /* 184  as on the disk; the rest zero    */
+} TaajBootInfo_t;                               /* 200 bytes */
+
+#define TAAJ_BOOT_DISK_NONE     0
+#define TAAJ_BOOT_DISK_MBR      1   /* MBR disk signature, bytes 440-443 */
+#define TAAJ_BOOT_DISK_GPT      2   /* GPT header's disk GUID            */
 
 /* The same promise the Rust side makes, checked here too: if a field
  * is ever added in the middle, both sides fail to compile. The Rust
- * mirror is the first 136 bytes; `smbios()`, `crash_record()` and
- * `runtime_services()` read the fields after them. */
-typedef char TaajBootInfoSizeCheck[(sizeof(TaajBootInfo_t) == 176) ? 1 : -1];
+ * mirror is the first 136 bytes; `smbios()`, `crash_record()`,
+ * `runtime_services()` and `boot_disk()` read the fields after them. */
+typedef char TaajBootInfoSizeCheck[(sizeof(TaajBootInfo_t) == 200) ? 1 : -1];
 typedef char TaajFramebufferSizeCheck[(sizeof(TaajFramebuffer_t) == 32) ? 1 : -1];
 typedef char TaajMemoryRegionSizeCheck[(sizeof(TaajMemoryRegion_t) == 24) ? 1 : -1];
 
