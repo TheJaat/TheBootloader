@@ -149,7 +149,7 @@ typedef struct {
     void *Reserved;
     void *RegisterProtocolNotify;
     void *LocateHandle;
-    void *LocateDevicePath;
+    EFI_STATUS (EFIAPI *LocateDevicePath)(EFI_GUID *Protocol, void **DevicePath, EFI_HANDLE *Device);
     void *InstallConfigurationTable;
 
     void *LoadImage;
@@ -181,6 +181,30 @@ typedef struct {
     void *SetMem;
     void *CreateEventEx;
 } EFI_BOOT_SERVICES;
+
+/* ---- Block I/O (usb-volid-1: the boot disk's sectors) --------------- */
+
+typedef struct {
+    uint32_t MediaId;
+    uint8_t  RemovableMedia;
+    uint8_t  MediaPresent;
+    uint8_t  LogicalPartition;
+    uint8_t  ReadOnly;
+    uint8_t  WriteCaching;
+    uint32_t BlockSize;
+    uint32_t IoAlign;
+    uint64_t LastBlock;
+} EFI_BLOCK_IO_MEDIA;
+
+typedef struct _EFI_BLOCK_IO_PROTOCOL EFI_BLOCK_IO_PROTOCOL;
+struct _EFI_BLOCK_IO_PROTOCOL {
+    uint64_t Revision;
+    EFI_BLOCK_IO_MEDIA *Media;
+    void *Reset;
+    EFI_STATUS (EFIAPI *ReadBlocks)(EFI_BLOCK_IO_PROTOCOL *This, uint32_t MediaId, uint64_t Lba, UINTN BufferSize, void *Buffer);
+    void *WriteBlocks;
+    void *FlushBlocks;
+};
 
 /* ---- the system table ----------------------------------------------- */
 

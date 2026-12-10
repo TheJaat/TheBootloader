@@ -196,6 +196,30 @@ static inline int BootDiskVolumeId(const uint8_t *Slot0, const uint8_t *Slot1, u
     return 1;
 }
 
+/* The whole disk's device path, from the loader's own (UEFI, usb-volid-1):
+ * the nodes before the first hard-drive node (the partition), then an
+ * end node - what LocateDevicePath takes to find the disk's own Block
+ * I/O, which reaches every partition, TaajFS's too. Into `Out` (at most
+ * `OutMax` bytes); its length, or 0: no hard-drive node (the loader came
+ * from a whole disk or a CD), or no room. At most `Limit` bytes of
+ * `Path` are looked at. */
+static inline uint32_t BootDiskWholeDiskPath(const uint8_t *Path, uint32_t Limit, uint8_t *Out, uint32_t OutMax)
+{
+    uint32_t At = 0;
+    while (Path && At + 4 <= Limit && Path[At] != 0x7F) {
+        uint32_t NodeLength = Path[At + 2] | (uint32_t)Path[At + 3] << 8;
+        if (NodeLength < 4 || At + NodeLength > Limit) return 0;
+        if (Path[At] == 4 && Path[At + 1] == 1) {
+            if (At == 0 || At + 4 > OutMax) return 0;
+            for (uint32_t i = 0; i < At; i++) Out[i] = Path[i];
+            Out[At] = 0x7F; Out[At + 1] = 0xFF; Out[At + 2] = 4; Out[At + 3] = 0;
+            return At + 4;
+        }
+        At += NodeLength;
+    }
+    return 0;
+}
+
 /* Where on the boot disk its TaajFS volume starts (usb-volid-1), as
  * taajfs's partition.rs finds it:
  *   - a disk that is one volume from sector 0 (the run disk, test

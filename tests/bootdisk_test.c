@@ -259,6 +259,29 @@ void bootdisk_tests(void)
     CHECK(__builtin_offsetof(TaajBootInfo_t, BootVolumeId) == 204, "BootVolumeId at 204");
     CHECK(sizeof(TaajBootInfo_t) == 224, "TaajBootInfo_t is 224 bytes");
 
+    /* The whole disk's device path (UEFI, usb-volid-1): a PCI node, a
+     * USB node, the hard-drive node, a file node, the end - cut before
+     * the hard-drive node, an end put after. */
+    {
+        static uint8_t P[200], Out[64];
+        clear(P, sizeof P);
+        uint32_t At = 0;
+        P[At] = 1; P[At + 1] = 1; P[At + 2] = 6; At += 6;               /* PCI */
+        P[At] = 3; P[At + 1] = 5; P[At + 2] = 6; At += 6;               /* USB */
+        uint32_t Hd = At;
+        P[At] = 4; P[At + 1] = 1; P[At + 2] = 42; At += 42;             /* hard drive */
+        P[At] = 4; P[At + 1] = 4; P[At + 2] = 8; At += 8;               /* file */
+        P[At] = 0x7F; P[At + 1] = 0xFF; P[At + 2] = 4;
+        CHECK(BootDiskWholeDiskPath(P, sizeof P, Out, sizeof Out) == Hd + 4, "the disk's path not cut before its partition");
+        CHECK(Out[0] == 1 && Out[6] == 3 && Out[Hd] == 0x7F && Out[Hd + 1] == 0xFF && Out[Hd + 2] == 4, "the disk's path: its nodes, then the end");
+        CHECK(BootDiskWholeDiskPath(P, sizeof P, Out, Hd + 3) == 0, "a path cut into too little room");
+        CHECK(BootDiskWholeDiskPath(P, Hd + 10, Out, sizeof Out) == 0, "a node past the limit taken");
+        P[Hd] = 4; P[Hd + 1] = 2;                                       /* a CD's node: no partition */
+        CHECK(BootDiskWholeDiskPath(P, sizeof P, Out, sizeof Out) == 0, "a path with no hard-drive node cut");
+        P[2] = 2;                                                       /* a node shorter than 4 */
+        CHECK(BootDiskWholeDiskPath(P, sizeof P, Out, sizeof Out) == 0, "a broken node walked over");
+    }
+
     /* Where the volume is on the disk, and its id read through stage
      * 2's BIOS reads (usb-volid-1). */
     volume_on_disk_tests();
