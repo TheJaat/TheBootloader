@@ -301,12 +301,18 @@ static void FillFramebuffer(const uint8_t *BootHeader, const uint8_t *Vbe)
  * sector, or a disk with none. */
 static uint8_t DiskStart[1024];
 
+extern int read_disk_sector512(void *context, uint64_t sector, uint8_t *buffer);
+
 static void FillBootDisk(void)
 {
     uint32_t Length;
     if (read_disk_start(DiskStart) != 0) return;
     g_bootInfo.BootDiskKind = BootDiskFromSectors(DiskStart, DiskStart + 512, g_bootInfo.BootDiskId, &Length);
     g_bootInfo.BootDiskLength = Length;
+    /* Its TaajFS volume's id too (usb-volid-1): what the system's
+     * volume is, wherever it has been copied. */
+    if (BootDiskVolumeIdOfDisk(DiskStart, DiskStart + 512, read_disk_sector512, 0, g_bootInfo.BootVolumeId))
+        g_bootInfo.BootVolumeIdLength = 16;
 }
 
 /* prepare_long_mode

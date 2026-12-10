@@ -84,6 +84,97 @@ static void volume_id_tests(void)
     CHECK(BootDiskVolumeId(A, 0, Id) == 1 && Id[0] == 0xA0 && Id[15] == 0xAF, "a slot zlib checked not read");
 }
 
+extern int read_disk_sector512(void *context, uint64_t sector, uint8_t *buffer);
+
+/* A disk image of 64 sectors to find volumes on. */
+static uint8_t Disk[64 * 512];
+
+static int read_image(void *Context, uint64_t Sector, uint8_t *Buffer)
+{
+    (void)Context;
+    if (Sector >= 64) return -1;
+    for (int i = 0; i < 512; i++) Buffer[i] = Disk[Sector * 512 + i];
+    return 0;
+}
+
+/* The volume's two slots at sector `First`: slot 0's id 0x30.., slot 1's
+ * (the higher generation) 0x60... */
+static void volume_at(uint32_t First)
+{
+    slot(Disk + First * 512, 20, 4, 0x10, 0x30);
+    slot(Disk + (First + TAAJFS_SLOT1_SECTOR) * 512, 20, 5, 0x10, 0x60);
+}
+
+static void volume_on_disk_tests(void)
+{
+    uint8_t Id[16];
+    uint64_t First;
+
+    /* A whole-disk volume: TaajFS's magic in sector 0. */
+    clear(Disk, sizeof Disk);
+    volume_at(0);
+    CHECK(BootDiskFindVolume(Disk, Disk + 512, read_image, 0, &First) == 1 && First == 0, "a whole-disk volume not found");
+    CHECK(BootDiskVolumeIdOfDisk(Disk, Disk + 512, read_image, 0, Id) == 1 && Id[0] == 0x60, "a whole-disk volume's id: slot 1's, the higher generation");
+
+    /* A stick: an MBR with the ISO's entry, then TaajFS (0x7F) at 20. */
+    clear(Disk, sizeof Disk);
+    Disk[510] = 0x55; Disk[511] = 0xAA;
+    Disk[446 + 4] = 0x17; Disk[446 + 8] = 1; Disk[446 + 12] = 10;
+    uint8_t *E = Disk + 446 + 16;
+    E[4] = 0x7F; E[8] = 20; E[12] = 40;
+    volume_at(20);
+    CHECK(BootDiskFindVolume(Disk, Disk + 512, read_image, 0, &First) == 1 && First == 20, "an MBR's TaajFS partition not found");
+    CHECK(BootDiskVolumeIdOfDisk(Disk, Disk + 512, read_image, 0, Id) == 1 && Id[0] == 0x60, "the stick's volume id not read");
+    /* Slot 1 unreadable (past the image): slot 0's id. */
+    E[8] = 60; E[12] = 4;
+    CHECK(BootDiskFindVolume(Disk, Disk + 512, read_image, 0, &First) == 0, "a partition too small for two slots taken");
+    E[8] = 56; E[12] = 9;
+    slot(Disk + 56 * 512, 20, 4, 0x10, 0x30);
+    CHECK(BootDiskVolumeIdOfDisk(Disk, Disk + 512, read_image, 0, Id) == 1 && Id[0] == 0x30, "slot 0 alone, slot 1 unreadable");
+    /* No TaajFS partition: none. */
+    E[4] = 0x83;
+    CHECK(BootDiskVolumeIdOfDisk(Disk, Disk + 512, read_image, 0, Id) == 0, "a volume where there is none");
+
+    /* A GPT disk: the protective MBR, the header, entries at sector 2
+     * (128 bytes each), the ESP first and TaajFS second at sector 40. */
+    clear(Disk, sizeof Disk);
+    Disk[510] = 0x55; Disk[511] = 0xAA;
+    Disk[446 + 4] = 0xEE;
+    const char *Magic = "EFI PART";
+    for (int i = 0; i < 8; i++) Disk[512 + i] = (uint8_t)Magic[i];
+    Disk[512 + 72] = 2;               /* entries at sector 2 */
+    Disk[512 + 80] = 128;             /* 128 of them */
+    Disk[512 + 84] = 128;             /* 128 bytes each */
+    uint8_t *Esp = Disk + 2 * 512;
+    Esp[0] = 0x28; Esp[32] = 10; Esp[40] = 30;
+    uint8_t *T = Disk + 2 * 512 + 128 * 5; /* the sixth entry: on sector 3 */
+    for (int i = 0; i < 16; i++) T[i] = TaajfsGptType[i];
+    T[32] = 40; T[40] = 63;
+    volume_at(40);
+    CHECK(BootDiskFindVolume(Disk, Disk + 512, read_image, 0, &First) == 1 && First == 40, "a GPT's TaajFS partition not found");
+    CHECK(BootDiskVolumeIdOfDisk(Disk, Disk + 512, read_image, 0, Id) == 1 && Id[0] == 0x60, "the GPT disk's volume id not read");
+    /* A header that says absurd sizes: nothing read. */
+    Disk[512 + 84] = 100;
+    CHECK(BootDiskFindVolume(Disk, Disk + 512, read_image, 0, &First) == 0, "entries of 100 bytes believed");
+    Disk[512 + 84] = 128;
+    /* The volume's slots damaged: found, but no id. */
+    Disk[40 * 512 + TAAJFS_VOLUME_ID_CHECK] ^= 1;
+    Disk[(40 + TAAJFS_SLOT1_SECTOR) * 512 + TAAJFS_VOLUME_ID_CHECK] ^= 1;
+    CHECK(BootDiskVolumeIdOfDisk(Disk, Disk + 512, read_image, 0, Id) == 0 && BootDiskAllZero(Id, 16), "damaged slots gave an id");
+    Disk[40 * 512 + TAAJFS_VOLUME_ID_CHECK] ^= 1;
+
+    /* Through stage 2's BIOS reads (the simulated BIOS): the stick's
+     * sectors, one at a time; a CD's are not 512 bytes: nothing. */
+    disk_use(Disk, 64);
+    wDiskSectorSize = 512;
+    CHECK(BootDiskVolumeIdOfDisk(Disk, Disk + 512, read_disk_sector512, 0, Id) == 1 && Id[0] == 0x30, "stage 2's reads did not find the id");
+    CHECK(!disk_broke_rule, "a read the BIOS does not take");
+    wDiskSectorSize = 2048;
+    CHECK(read_disk_sector512(0, 40, Id) == -1, "a CD read as 512-byte sectors");
+    wDiskSectorSize = 512;
+    CHECK(read_disk_sector512(0, 0x100000000ull, Disk) == -1, "a sector past 32 bits");
+}
+
 void bootdisk_tests(void)
 {
     uint8_t Id[16];
@@ -164,6 +255,13 @@ void bootdisk_tests(void)
     CHECK(__builtin_offsetof(TaajBootInfo_t, BootDiskKind) == 176, "BootDiskKind at 176");
     CHECK(__builtin_offsetof(TaajBootInfo_t, BootDiskLength) == 180, "BootDiskLength at 180");
     CHECK(__builtin_offsetof(TaajBootInfo_t, BootDiskId) == 184, "BootDiskId at 184");
+    CHECK(__builtin_offsetof(TaajBootInfo_t, BootVolumeIdLength) == 200, "BootVolumeIdLength at 200");
+    CHECK(__builtin_offsetof(TaajBootInfo_t, BootVolumeId) == 204, "BootVolumeId at 204");
+    CHECK(sizeof(TaajBootInfo_t) == 224, "TaajBootInfo_t is 224 bytes");
+
+    /* Where the volume is on the disk, and its id read through stage
+     * 2's BIOS reads (usb-volid-1). */
+    volume_on_disk_tests();
 
     /* The TaajFS volume id (usb-volid-1). */
     volume_id_tests();

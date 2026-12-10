@@ -80,6 +80,22 @@ int read_sector(unsigned int lba, unsigned char *buffer) {
  * describes the stick it was written to, not the CD. 0, or -1: a CD, or
  * the BIOS could not read them - then the disk has no identity, and the
  * stick driver never chooses a disk by it. */
+/* One 512-byte sector of a stick or hard disk (not a CD), for the
+ * TaajFS volume id (usb-volid-1, bootdisk.h's BootDiskReadSector): 0, or
+ * -1 if the disk's sectors are not 512 bytes, the sector is past what
+ * int 13h's 32 bits here reach, or the BIOS could not read it. */
+int read_disk_sector512(void *context, uint64_t sector, uint8_t *buffer) {
+    (void)context;
+    if (wDiskSectorSize != 512 || sector > 0xFFFFFFFFu) return -1;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (bios_read((unsigned int)sector, 1) == 0) {
+            memcpy(buffer, BIOS_BUFFER, 512);
+            return 0;
+        }
+    }
+    return -1;
+}
+
 int read_disk_start(unsigned char *buffer) {
     if (wDiskSectorSize != 512) return -1;
     for (int attempt = 0; attempt < 2; attempt++) {

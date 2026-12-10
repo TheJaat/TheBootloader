@@ -196,4 +196,90 @@ static inline int BootDiskVolumeId(const uint8_t *Slot0, const uint8_t *Slot1, u
     return 1;
 }
 
+/* Where on the boot disk its TaajFS volume starts (usb-volid-1), as
+ * taajfs's partition.rs finds it:
+ *   - a disk that is one volume from sector 0 (the run disk, test
+ *     disks): TaajFS's magic in sector 0;
+ *   - an MBR (a stick: the hybrid image's table) with an entry of type
+ *     0x7F;
+ *   - a GPT (an installed disk) with an entry of TaajFS's type GUID,
+ *     63269D6B-DB35-4854-9CD8-787AF848B87B.
+ * `Read` reads one 512-byte sector (0, or not 0: it could not); the
+ * GPT's entries are read through it, at most GPT_ENTRY_SECTORS_MAX
+ * sectors of them. The table's CRCs are not checked here: a wrong
+ * start only finds sectors whose superblock CRC does not hold, which
+ * gives no id. 1 with `*First` set, or 0. */
+typedef int (*BootDiskReadSector)(void *Context, uint64_t Sector, uint8_t *Buffer);
+
+#define TAAJFS_MBR_TYPE         0x7F
+#define BOOT_DISK_GPT_ENTRIES_MAX 128
+static const uint8_t TaajfsGptType[16] = {
+    0x6b, 0x9d, 0x26, 0x63, 0x35, 0xdb, 0x54, 0x48, 0x9c, 0xd8, 0x78, 0x7a, 0xf8, 0x48, 0xb8, 0x7b,
+};
+
+static inline uint64_t BootDiskLe64(const uint8_t *At)
+{
+    return BootDiskLe32(At) | (uint64_t)BootDiskLe32(At + 4) << 32;
+}
+
+static inline int BootDiskFindVolume(const uint8_t *Sector0, const uint8_t *Sector1, BootDiskReadSector Read, void *Context, uint64_t *First)
+{
+    *First = 0;
+    if (BootDiskLe32(Sector0) == TAAJFS_MAGIC) return 1;
+    if (Sector0[510] != 0x55 || Sector0[511] != 0xAA) return 0;
+    int Protective = 0;
+    for (int Entry = 0; Entry < 4; Entry++) {
+        const uint8_t *E = Sector0 + 446 + 16 * Entry;
+        if (E[4] == 0xEE) Protective = 1;
+    }
+    if (!Protective) {
+        for (int Entry = 0; Entry < 4; Entry++) {
+            const uint8_t *E = Sector0 + 446 + 16 * Entry;
+            uint32_t Start = BootDiskLe32(E + 8), Count = BootDiskLe32(E + 12);
+            if (E[4] == TAAJFS_MBR_TYPE && Start > 0 && Count > TAAJFS_SLOT1_SECTOR) {
+                *First = Start;
+                return 1;
+            }
+        }
+        return 0;
+    }
+    static const char Magic[8] = { 'E', 'F', 'I', ' ', 'P', 'A', 'R', 'T' };
+    if (!Sector1) return 0;
+    for (int i = 0; i < 8; i++)
+        if (Sector1[i] != (uint8_t)Magic[i]) return 0;
+    uint64_t Entries = BootDiskLe64(Sector1 + 72);
+    uint32_t Count = BootDiskLe32(Sector1 + 80), Size = BootDiskLe32(Sector1 + 84);
+    if (Entries < 2 || (Size != 128 && Size != 256 && Size != 512)) return 0;
+    if (Count > BOOT_DISK_GPT_ENTRIES_MAX) Count = BOOT_DISK_GPT_ENTRIES_MAX;
+    /* Static, not on stage 2's small stack. */
+    static uint8_t Sector[512];
+    uint32_t PerSector = 512 / Size;
+    for (uint32_t n = 0; n < Count; n++) {
+        if (n % PerSector == 0 && Read(Context, Entries + n / PerSector, Sector) != 0) return 0;
+        const uint8_t *E = Sector + (n % PerSector) * Size;
+        int Same = 1;
+        for (int i = 0; i < 16; i++)
+            if (E[i] != TaajfsGptType[i]) Same = 0;
+        uint64_t Start = BootDiskLe64(E + 32), Last = BootDiskLe64(E + 40);
+        if (Same && Start > 0 && Last > Start + TAAJFS_SLOT1_SECTOR) {
+            *First = Start;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The boot disk's TaajFS volume id: its volume found, its two slots'
+ * first sectors read. 1 with `Id` filled, or 0 (`Id` zeroed). */
+static inline int BootDiskVolumeIdOfDisk(const uint8_t *Sector0, const uint8_t *Sector1, BootDiskReadSector Read, void *Context, uint8_t Id[16])
+{
+    static uint8_t Slot0[512], Slot1[512];
+    uint64_t First;
+    BootDiskCopy(Id, 0, 0);
+    if (!BootDiskFindVolume(Sector0, Sector1, Read, Context, &First)) return 0;
+    int Has0 = Read(Context, First, Slot0) == 0;
+    int Has1 = Read(Context, First + TAAJFS_SLOT1_SECTOR, Slot1) == 0;
+    return BootDiskVolumeId(Has0 ? Slot0 : 0, Has1 ? Slot1 : 0, Id);
+}
+
 #endif /* __BOOTDISK_H__ */

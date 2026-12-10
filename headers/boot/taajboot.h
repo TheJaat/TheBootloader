@@ -148,7 +148,16 @@ typedef struct _TaajBootInfo {
                                         known (a CD, a disk without one) */
     uint32_t BootDiskLength;    /* 180  bytes of BootDiskId used: 4, 16  */
     uint8_t  BootDiskId[16];    /* 184  as on the disk; the rest zero    */
-} TaajBootInfo_t;                               /* 200 bytes */
+
+    /* Added with TheTaaJ K78 (usb-volid-1); a kernel reads them only
+     * when Size says they are there. The boot disk's TaajFS volume id
+     * (TaajFS version 20), as bootdisk.h's BootDiskVolumeIdOfDisk reads
+     * it: the system's volume wherever it is copied, not only the disk
+     * it is on. */
+    uint32_t BootVolumeIdLength;/* 200  16, or 0: none                   */
+    uint8_t  BootVolumeId[16];  /* 204                                   */
+    uint32_t BootVolumePadding; /* 220  0                                */
+} TaajBootInfo_t;                               /* 224 bytes */
 
 #define TAAJ_BOOT_DISK_NONE     0
 #define TAAJ_BOOT_DISK_MBR      1   /* MBR disk signature, bytes 440-443 */
@@ -157,8 +166,9 @@ typedef struct _TaajBootInfo {
 /* The same promise the Rust side makes, checked here too: if a field
  * is ever added in the middle, both sides fail to compile. The Rust
  * mirror is the first 136 bytes; `smbios()`, `crash_record()`,
- * `runtime_services()` and `boot_disk()` read the fields after them. */
-typedef char TaajBootInfoSizeCheck[(sizeof(TaajBootInfo_t) == 200) ? 1 : -1];
+ * `runtime_services()`, `boot_disk()` and `boot_volume()` read the
+ * fields after them. */
+typedef char TaajBootInfoSizeCheck[(sizeof(TaajBootInfo_t) == 224) ? 1 : -1];
 typedef char TaajFramebufferSizeCheck[(sizeof(TaajFramebuffer_t) == 32) ? 1 : -1];
 typedef char TaajMemoryRegionSizeCheck[(sizeof(TaajMemoryRegion_t) == 24) ? 1 : -1];
 
