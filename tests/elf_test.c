@@ -52,9 +52,14 @@ static Elf64_Phdr *ph64(int i) { return (Elf64_Phdr *)(file + 64 + i * sizeof(El
 
 static void good64(void)
 {
-    if (!file) {
-        file = allocate(8u << 20);
+    /* A buffer of its own: after the 32-bit tests `file` is the staging
+     * buffer at 3 MiB, where a kernel moved 2 MiB up (K135) would be
+     * written over its own file. */
+    static uint8_t *file64;
+    if (!file64) {
+        file64 = allocate(8u << 20);
     }
+    file = file64;
     memory_map_default();
     set_bytes(file, 0, FILE64);
     Elf64_Header *h = h64();
@@ -274,25 +279,72 @@ static void loads_a_kernel_past_the_old_3_mib_wall(void)
     CHECK(kernel_reads <= 2 + 2, "a read per program header and per segment - no staging copy");
 }
 
+extern unsigned long long g_kernelMoved;
+
+/* A hole at 1 MiB + 4 KiB, where good64's data segment is linked. */
+static const MemoryRegion holed[] = {
+    { 0, 0x9FC00, 1 },
+    { 0x100000, 0x1000, 1 },
+    { 0x101000, 0x1000, 2 },
+    { 0x102000, 0x1FEFE000, 1 },
+};
+
 static void refuses_a_segment_outside_usable_memory(void)
 {
+    /* Linked at its physical address, a kernel cannot be moved: the
+     * hole is a refusal. */
     good64();
-    /* A hole at 1 MiB + 4 KiB: the data segment lands on it. */
-    const MemoryRegion holed[] = {
-        { 0, 0x9FC00, 1 },
-        { 0x100000, 0x1000, 1 },
-        { 0x101000, 0x1000, 2 },
-        { 0x102000, 0x1FEFE000, 1 },
-    };
+    ph64(0)->p_vaddr = 0x100000;
+    ph64(1)->p_vaddr = 0x101000;
+    h64()->e_entry = 0x100010;
     memory_map(holed, 4);
     printed_clear();
-    CHECK(load() == 0 && printed_contains("not all in usable memory"), "a segment over reserved memory is refused");
+    CHECK(load() == 0 && printed_contains("not all in usable memory, refusing"),
+          "an identity-mapped segment over reserved memory is refused");
 
+    /* In the window, with nowhere 2 MiB steps up to go. */
     good64();
     const MemoryRegion small[] = { { 0, 0x9FC00, 1 }, { 0x100000, 0x1800, 1 } };
     memory_map(small, 2);
     printed_clear();
-    CHECK(load() == 0 && printed_contains("not all in usable memory"), "one past the end of memory too");
+    CHECK(load() == 0 && printed_contains("or any 2 MiB step up"), "one past the end of memory, and no room higher");
+    CHECK(*(uint8_t *)0x100000 == 0xAA, "a refused kernel writes nothing");
+}
+
+/* K135 on the BIOS path: a window kernel whose linked place is not all
+ * usable goes to the first 2 MiB step up where it is - as the UEFI
+ * loader does. Before, this machine could not boot TheTaaJ. */
+static void moves_a_kernel_whose_place_is_taken(void)
+{
+    good64();
+    memory_map(holed, 4);
+    set_bytes((void *)0x300000, 0xAA, 0x4000);
+    kernel_reads = 0;
+    CHECK(load() == 1, "a window kernel over a hole loads");
+    CHECK(printed_contains("the kernel moved up"), "and says it moved");
+    CHECK(g_kernelMoved == 0x200000, "2 MiB up: the first step where it all fits");
+    CHECK(same_bytes((void *)0x300000, file + 0x1000, 0x2000), "both segments' bytes 2 MiB above their linked places");
+    CHECK(*(uint8_t *)0x302000 == 0 && *(uint8_t *)0x302FFF == 0 && *(uint8_t *)0x303000 == 0xAA,
+          "its .bss zeroed, nothing past it");
+    CHECK(*(uint8_t *)0x100000 == 0xAA && *(uint8_t *)0x101000 == 0xAA, "nothing written at the linked place");
+    CHECK(g_kernelAddress == 0x300000 && g_kernelEnd == 0x303000, "the span handed over is where it is");
+    CHECK(g_kernelVirtual == WINDOW + 0x100000 && g_kernelEntry64 == WINDOW + 0x100010,
+          "its virtual addresses are the linked ones");
+    CHECK(kernel_reads <= 2 + 2, "still a read per program header and per segment");
+
+    /* Not moved when nothing is in the way. */
+    good64();
+    CHECK(load() == 1 && g_kernelMoved == 0 && g_kernelAddress == 0x100000, "a free linked place is used as linked");
+    CHECK(!printed_contains("moved up"), "and nothing is said");
+
+    /* More loadable segments than are kept: refused, not overrun. */
+    good64();
+    h64()->e_phnum = 17;
+    for (int i = 2; i < 17; i++) {
+        *ph64(i) = *ph64(1);
+    }
+    printed_clear();
+    CHECK(load() == 0 && printed_contains("More loadable segments"), "17 loadable segments are refused");
 }
 
 static void a_read_error_fails_the_load(void)
@@ -362,6 +414,7 @@ void elf_tests(const char *real_kernel)
     loads_and_refuses_32_bit_kernels();
     loads_a_kernel_past_the_old_3_mib_wall();
     refuses_a_segment_outside_usable_memory();
+    moves_a_kernel_whose_place_is_taken();
     a_read_error_fails_the_load();
     usable_memory_follows_the_map();
     the_build_s_kernel(real_kernel);

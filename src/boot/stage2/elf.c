@@ -194,8 +194,15 @@ int load_elf32()
  * with. Within that, only memory the firmware calls usable (K130). */
 #define LOAD_MAX_ADDRESS   KERNEL_WINDOW_SIZE
 
+/* The most loadable segments a 64-bit kernel may have (TheTaaJ's has
+ * four or five): kept between the two passes of load_elf64. */
+#define ELF64_SEGMENTS_MAX 16
+#define TWO_MIB            0x200000ULL
 /* Set by load_elf64, read by stage2.asm and longmode.c. */
 unsigned int       g_kernelIs64;
+/* How far up from its linked place the kernel was put (K135): a whole
+ * number of 2 MiB; longmode.c maps the window there. 0 = linked place. */
+unsigned long long g_kernelMoved;
 unsigned long long g_kernelEntry64;
 unsigned long long g_kernelVirtual;     /* virtual address of g_kernelAddress */
 
@@ -290,6 +297,11 @@ static int load_elf64(void)
 		return 0;
 	}
 
+	/* First pass: every loadable segment checked and kept, and the span
+	 * they cover found - before anything is written, so that the kernel
+	 * can be moved (K135) if the place it is linked for is not free. */
+	static Elf64_Phdr Kept[ELF64_SEGMENTS_MAX];
+	int Movable = 1;
 	for (int i = 0; i < header->e_phnum; i++) {
 		/* One program header at a time, from the file: the table may be
 		 * anywhere in it, and no buffer holds the file any more. */
@@ -322,6 +334,12 @@ static int load_elf64(void)
 			boot_print("[load_elf64], Segment is neither identity- nor window-mapped.\n");
 			return 0;
 		}
+		/* Only a kernel all in the window can be moved: the window is
+		 * mapped wherever it is put, an identity-mapped segment only
+		 * where it was linked. */
+		if (phdr->p_vaddr == Dest) {
+			Movable = 0;
+		}
 
 		if (phdr->p_filesz > phdr->p_memsz
 			|| (FileSize != 0 && (phdr->p_offset > FileSize
@@ -330,22 +348,11 @@ static int load_elf64(void)
 			return 0;
 		}
 
-		if (!usable_memory(Dest, End)) {
-			boot_print("[load_elf64], Segment is not all in usable memory, refusing.\n");
+		if (Loaded == ELF64_SEGMENTS_MAX) {
+			boot_print("[load_elf64], More loadable segments than the loader keeps.\n");
 			return 0;
 		}
-
-		/* Its bytes straight from the file to their place, then the rest
-		 * of the segment (its .bss) zeroed. */
-		if (phdr->p_filesz != 0
-			&& kernel_read((void *)(unsigned int)Dest, (unsigned int)phdr->p_filesz,
-			               (unsigned int)phdr->p_offset) != (int)phdr->p_filesz) {
-			boot_print("[load_elf64], A segment could not be read.\n");
-			return 0;
-		}
-		memsetb((void *)(unsigned int)(Dest + phdr->p_filesz), 0,
-			(int)(phdr->p_memsz - phdr->p_filesz));
-
+		Kept[Loaded++] = ph;
 		if (Dest < Lowest) {
 			Lowest = Dest;
 			LowestVirtual = phdr->p_vaddr;
@@ -358,7 +365,6 @@ static int load_elf64(void)
 			&& header->e_entry < phdr->p_vaddr + phdr->p_memsz) {
 			EntryFound = 1;
 		}
-		Loaded++;
 	}
 
 	if (Loaded == 0) {
@@ -370,8 +376,50 @@ static int load_elf64(void)
 		return 0;
 	}
 
-	g_kernelAddress = (unsigned int)Lowest;
-	g_kernelEnd     = (unsigned int)Highest;
+	/* Where: the linked place if every segment is in usable memory there;
+	 * if not, and the kernel is all in the window, the first whole number
+	 * of 2 MiB up (the window's pages) where they all are, inside the
+	 * window's gigabyte (K135 - as the UEFI loader does; before, a
+	 * machine with anything at the linked place could not boot it). */
+	unsigned long long Moved = 0;
+	for (;;) {
+		int Fits = Highest + Moved <= LOAD_MAX_ADDRESS;
+		for (int i = 0; i < Loaded && Fits; i++) {
+			Fits = usable_memory(Kept[i].p_paddr + Moved, Kept[i].p_paddr + Kept[i].p_memsz + Moved);
+		}
+		if (Fits) {
+			break;
+		}
+		if (!Movable || Highest + Moved + TWO_MIB > LOAD_MAX_ADDRESS) {
+			boot_print(Movable
+				? "[load_elf64], Segment is not all in usable memory, at its place or any 2 MiB step up, refusing.\n"
+				: "[load_elf64], Segment is not all in usable memory, refusing.\n");
+			return 0;
+		}
+		Moved += TWO_MIB;
+	}
+	if (Moved) {
+		boot_print("[load_elf64], The linked place is not free: the kernel moved up.\n");
+	}
+
+	/* Second pass: each segment's bytes straight from the file to their
+	 * place, then the rest of it (its .bss) zeroed. */
+	for (int i = 0; i < Loaded; i++) {
+		Elf64_Phdr *phdr = &Kept[i];
+		unsigned long long Dest = phdr->p_paddr + Moved;
+		if (phdr->p_filesz != 0
+			&& kernel_read((void *)(unsigned int)Dest, (unsigned int)phdr->p_filesz,
+			               (unsigned int)phdr->p_offset) != (int)phdr->p_filesz) {
+			boot_print("[load_elf64], A segment could not be read.\n");
+			return 0;
+		}
+		memsetb((void *)(unsigned int)(Dest + phdr->p_filesz), 0,
+			(int)(phdr->p_memsz - phdr->p_filesz));
+	}
+
+	g_kernelMoved   = Moved;
+	g_kernelAddress = (unsigned int)(Lowest + Moved);
+	g_kernelEnd     = (unsigned int)(Highest + Moved);
 	g_kernelVirtual = LowestVirtual;
 	g_kernelEntry64 = header->e_entry;
 	g_kernelIs64    = 1;
