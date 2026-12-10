@@ -30,7 +30,6 @@
 #include "common.h"
 #include "elf64.h"
 #include "taajboot.h"
-#include "bootdisk.h"
 #include "menu.h"
 #include "ab.h"
 #include "verify.h"
@@ -507,21 +506,12 @@ static void __attribute__((noreturn)) EnterKernel(uint64_t Root, uint64_t Entry,
 
 /* ---- the entry point ---------------------------------------------------- */
 
-/* The disk this loader came from, as written on it (TheTaaJ K78): the
- * firmware's device path for the partition ends in a "hard drive" node
- * carrying the disk's MBR signature or GPT GUID (bootdisk.h). None if
- * it was a CD (a CD-ROM node), or the firmware gives no path. */
+/* The disk this loader came from, as written on it (TheTaaJ K78):
+ * common.h's BootDiskOfImage, into the TaajBoot info. */
 static void FindBootDisk(TaajBootInfo_t *Info)
 {
-    EFI_GUID LoadedImageGuid = EFI_LOADED_IMAGE_PROTOCOL_GUID;
-    EFI_GUID DevicePathGuid  = { 0x09576e91, 0x6d3f, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } };
-    EFI_LOADED_IMAGE_PROTOCOL *Loaded;
-    const uint8_t *Path;
     uint32_t Length;
-    if (EFI_ERROR(BS->HandleProtocol(Image, &LoadedImageGuid, (void **)&Loaded))) return;
-    if (EFI_ERROR(BS->HandleProtocol(Loaded->DeviceHandle, &DevicePathGuid, (void **)&Path))) return;
-    /* A path is a few dozen bytes; 1 KiB bounds a broken one. */
-    Info->BootDiskKind = BootDiskFromDevicePath(Path, 1024, Info->BootDiskId, &Length);
+    Info->BootDiskKind = BootDiskOfImage(Info->BootDiskId, &Length);
     Info->BootDiskLength = Length;
 }
 

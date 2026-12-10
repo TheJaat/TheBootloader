@@ -10,6 +10,7 @@
 #include <stddef.h>
 
 #include "efi.h"
+#include "bootdisk.h"
 
 static EFI_SYSTEM_TABLE  *ST;
 static EFI_BOOT_SERVICES *BS;
@@ -130,6 +131,27 @@ static EFI_STATUS ReadFile(const CHAR16 *Path, void **Buffer, UINTN *Size)
     }
     File->Close(File);
     return Status;
+}
+
+/* ---- the boot disk (TheTaaJ K78) -------------------------------------- */
+
+/* The disk this loader came from, as written on it: the firmware's
+ * device path for the partition ends in a "hard drive" node carrying the
+ * disk's MBR signature or GPT GUID (bootdisk.h). Its kind, or
+ * TAAJ_BOOT_DISK_NONE if it was a CD (a CD-ROM node) or the firmware
+ * gives no path. Both loaders: the PC's puts it in the TaajBoot info,
+ * AArch64's in /chosen. */
+static uint32_t BootDiskOfImage(uint8_t Id[16], uint32_t *Length)
+{
+    EFI_GUID LoadedImageGuid = EFI_LOADED_IMAGE_PROTOCOL_GUID;
+    EFI_GUID DevicePathGuid  = { 0x09576e91, 0x6d3f, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } };
+    EFI_LOADED_IMAGE_PROTOCOL *Loaded;
+    const uint8_t *Path;
+    *Length = 0;
+    if (EFI_ERROR(BS->HandleProtocol(Image, &LoadedImageGuid, (void **)&Loaded))) return TAAJ_BOOT_DISK_NONE;
+    if (EFI_ERROR(BS->HandleProtocol(Loaded->DeviceHandle, &DevicePathGuid, (void **)&Path))) return TAAJ_BOOT_DISK_NONE;
+    /* A path is a few dozen bytes; 1 KiB bounds a broken one. */
+    return BootDiskFromDevicePath(Path, 1024, Id, Length);
 }
 
 #endif /* __UEFI_COMMON_H__ */
