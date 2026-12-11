@@ -103,6 +103,20 @@ static void the_page_tables_map_what_the_kernel_needs(void)
     CHECK(writable, "the window's pages: present, writable, 2 MiB");
 }
 
+/* K135: a kernel load_elf64 put 6 MiB above its linked place keeps its
+ * linked addresses - the window is shifted, the identity map is not. */
+static void the_window_follows_a_moved_kernel(void)
+{
+    g_kernelMoved = 3 * TWO_MIB;
+    BuildPageTables();
+    CHECK(walk(0xFFFFFFFF80100000ULL) == 0x700000, "moved 6 MiB: the window's 1 MiB is physical 7 MiB");
+    CHECK(walk(0xFFFFFFFF80123456ULL) == 0x723456, "the low 21 bits carried over");
+    CHECK(walk(0x100000) == 0x100000, "the identity map is not moved");
+    g_kernelMoved = 0;
+    BuildPageTables();
+    CHECK(walk(0xFFFFFFFF80100000ULL) == 0x100000, "not moved: as linked");
+}
+
 /* ---- the memory map ------------------------------------------------------ */
 
 /* The MultiBoot block stage2.asm fills in real mode, as longmode.c
@@ -223,6 +237,7 @@ static void this_cpu_can_run_long_mode(void)
 void longmode_tests(void)
 {
     the_page_tables_map_what_the_kernel_needs();
+    the_window_follows_a_moved_kernel();
     the_memory_map_is_handed_over();
     the_framebuffer_is_handed_over();
     the_rsdp_checksums();
