@@ -506,6 +506,17 @@ static void __attribute__((noreturn)) EnterKernel(uint64_t Root, uint64_t Entry,
 
 /* ---- the entry point ---------------------------------------------------- */
 
+/* The disk this loader came from, as written on it (TheTaaJ K78):
+ * common.h's BootDiskOfImage, into the TaajBoot info. */
+static void FindBootDisk(TaajBootInfo_t *Info)
+{
+    uint32_t Length;
+    Info->BootDiskKind = BootDiskOfImage(Info->BootDiskId, &Length);
+    Info->BootDiskLength = Length;
+    /* Its TaajFS volume's id too (usb-volid-1). */
+    if (VolumeIdOfImage(Info->BootVolumeId)) Info->BootVolumeIdLength = 16;
+}
+
 EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
 {
     EFI_STATUS Status;
@@ -723,6 +734,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         Line[N] = 0;
         Info->CommandLine = (uint64_t)(uintptr_t)Line;
     }
+    FindBootDisk(Info);
 
     /* 4: page tables, sized to cover all of RAM. */
     MapSize = MapCapacity;

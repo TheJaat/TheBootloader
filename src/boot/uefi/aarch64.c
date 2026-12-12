@@ -321,6 +321,61 @@ static void MakeRuntimeProperty(const uint8_t *Map, UINTN MapSize, UINTN Descrip
     RuntimeSize = At;
 }
 
+/* The disk booted from, as written on it (TheTaaJ K78): put in /chosen
+ * as "taaj,boot-disk" - its kind (TAAJ_BOOT_DISK_*), the length of its
+ * identity (4 or 16), then 16 bytes, the identity first and zeroes after:
+ * the PC's TaajBoot info fields, as bytes. Read before ExitBootServices
+ * (the firmware's device path). Its name is the string after
+ * "taaj,efi-runtime". With none, nothing is put. */
+#define BOOT_DISK_PROPERTY 18
+static uint8_t BootDiskProperty[BOOT_DISK_PROPERTY];
+static uint32_t BootDiskSize;
+
+static void MakeBootDiskProperty(void)
+{
+    uint32_t Length;
+    uint32_t Kind = BootDiskOfImage(BootDiskProperty + 2, &Length);
+    BootDiskSize = 0;
+    if (Kind == TAAJ_BOOT_DISK_NONE) return;
+    BootDiskProperty[0] = (uint8_t)Kind;
+    BootDiskProperty[1] = (uint8_t)Length;
+    BootDiskSize = BOOT_DISK_PROPERTY;
+}
+
+/* Its TaajFS volume id (usb-volid-1): "taaj,boot-volume", 16 bytes, a
+ * property of its own - so "taaj,boot-disk" stays the 18 bytes a kernel
+ * of before takes, and that kernel passes over a name it does not know.
+ * With none, nothing is put. */
+static uint8_t BootVolumeProperty[16];
+static uint32_t BootVolumeSize;
+
+static void MakeBootVolumeProperty(void)
+{
+    BootVolumeSize = VolumeIdOfImage(BootVolumeProperty) ? 16 : 0;
+}
+
+static uint32_t PutBootVolume(uint8_t *New, uint32_t NameOffset)
+{
+    if (!BootVolumeSize) return 0;
+    PutBe32(New, FDT_PROP);
+    PutBe32(New + 4, BootVolumeSize);
+    PutBe32(New + 8, NameOffset);
+    memcpy(New + 12, BootVolumeProperty, BootVolumeSize); /* 16: no padding */
+    return 12 + BootVolumeSize;
+}
+
+static uint32_t PutBootDisk(uint8_t *New, uint32_t NameOffset)
+{
+    if (!BootDiskSize) return 0;
+    PutBe32(New, FDT_PROP);
+    PutBe32(New + 4, BootDiskSize);
+    PutBe32(New + 8, NameOffset);
+    memcpy(New + 12, BootDiskProperty, BootDiskSize);
+    uint32_t Padded = (BootDiskSize + 3) & ~3U;
+    memset(New + 12 + BootDiskSize, 0, Padded - BootDiskSize);
+    return 12 + Padded;
+}
+
 static uint32_t PutRuntime(uint8_t *New, uint32_t NameOffset)
 {
     if (!RuntimeSize) return 0;
@@ -334,7 +389,8 @@ static uint32_t PutRuntime(uint8_t *New, uint32_t NameOffset)
 /* Copies the structure block from Old to New, with Line as /chosen's
  * "bootargs" (K133) unless it is empty - put first in /chosen, any
  * "bootargs" it had left out - and the crash record and the runtime
- * services after it (K224); a /chosen made at the end of the root if
+ * services after it (K224), and the boot disk after them (K78); a
+ * /chosen made at the end of the root if
  * there is none. Its
  * name is the string at NameOffset. The tokens are walked one by one:
  * a node's name and a property's value are padded to 4 bytes. Returns
@@ -364,6 +420,8 @@ static uint32_t CopyStructure(uint8_t *New, const uint8_t *Old, uint32_t Size, c
                 if (Line[0]) At += PutBootargs(New + At, Line, NameOffset);
                 At += PutCrashRecord(New + At, NameOffset + 9);
                 At += PutRuntime(New + At, NameOffset + 9 + 18);
+                At += PutBootDisk(New + At, NameOffset + 9 + 18 + 17);
+                At += PutBootVolume(New + At, NameOffset + 9 + 18 + 17 + 15);
             }
             continue;
         }
@@ -386,6 +444,8 @@ static uint32_t CopyStructure(uint8_t *New, const uint8_t *Old, uint32_t Size, c
                 if (Line[0]) At += PutBootargs(New + At, Line, NameOffset);
                 At += PutCrashRecord(New + At, NameOffset + 9);
                 At += PutRuntime(New + At, NameOffset + 9 + 18);
+                At += PutBootDisk(New + At, NameOffset + 9 + 18 + 17);
+                At += PutBootVolume(New + At, NameOffset + 9 + 18 + 17 + 15);
                 PutBe32(New + At, FDT_END_NODE);
                 At += 4;
                 HaveChosen = 1;
@@ -434,7 +494,7 @@ static uint32_t WriteDeviceTree(uint8_t *New, const uint8_t *Old, const Range *R
      * is a multiple of 8), then the strings. */
     PutBe32(New + FDT_RESERVED_OFFSET, FDT_HEADER_SIZE);
     PutBe32(New + FDT_STRUCT_OFFSET, At);
-    uint32_t Copied = (Line[0] || CrashRecordSize || RuntimeSize) ? CopyStructure(New + At, Old + Struct, StructSize, Line, StringsSize, Old + Strings, StringsSize) : 0;
+    uint32_t Copied = (Line[0] || CrashRecordSize || RuntimeSize || BootDiskSize || BootVolumeSize) ? CopyStructure(New + At, Old + Struct, StructSize, Line, StringsSize, Old + Strings, StringsSize) : 0;
     if (Copied == 0) {
         memcpy(New + At, Old + Struct, StructSize);
         Copied = StructSize;
@@ -444,7 +504,7 @@ static uint32_t WriteDeviceTree(uint8_t *New, const uint8_t *Old, const Range *R
     PutBe32(New + FDT_STRINGS_OFFSET, At);
     memcpy(New + At, Old + Strings, StringsSize);
     At += StringsSize;
-    if (Line[0] || CrashRecordSize || RuntimeSize) {
+    if (Line[0] || CrashRecordSize || RuntimeSize || BootDiskSize || BootVolumeSize) {
         /* The properties' names, after the old strings (unused if the
          * structure could not be walked, and was copied as it was). */
         memcpy(New + At, "bootargs", 9);
@@ -454,6 +514,12 @@ static uint32_t WriteDeviceTree(uint8_t *New, const uint8_t *Old, const Range *R
         At += 18;
         StringsSize += 18;
         memcpy(New + At, "taaj,efi-runtime", 17);
+        At += 17;
+        StringsSize += 17;
+        memcpy(New + At, "taaj,boot-disk", 15);
+        At += 15;
+        StringsSize += 15;
+        memcpy(New + At, "taaj,boot-volume", 17);
         At += 17;
         StringsSize += 17;
     }
@@ -634,10 +700,15 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     /* And room for /chosen and its bootargs (a command line is 127
      * bytes at most) and the property's name. */
     UINTN NewTreeCapacity = TreeSize + RangeCapacity * 16 + 16 + 256 + 12 + CRASH_RECORD_MAX + 4 + 18
-                          + 12 + sizeof RuntimeProperty + 17;
+                          + 12 + sizeof RuntimeProperty + 17
+                          + 12 + ((BOOT_DISK_PROPERTY + 3) & ~3U) + 15
+                          + 12 + sizeof BootVolumeProperty + 17;
     /* The runtime services (K224), for the kernel's SetVariable: the
      * table's address does not change at ExitBootServices. */
     RuntimeTable = (uint64_t)(uintptr_t)ST->RuntimeServices;
+    /* The boot disk (K78), while the firmware can still be asked. */
+    MakeBootDiskProperty();
+    MakeBootVolumeProperty();
     UINTN NewTreePages = (NewTreeCapacity + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE;
     EFI_PHYSICAL_ADDRESS NewTree = 0;
     Status = BS->AllocatePages(AllocateAnyPages, EfiLoaderData, NewTreePages, &NewTree);
