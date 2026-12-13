@@ -15,7 +15,10 @@
  *         an MBR disk by its signature.
  *   UEFI  the loader's own device path ends in the firmware's "hard
  *         drive" node for the partition it came from, which carries the
- *         same signature or GUID: BootDiskFromHardDriveNode.
+ *         same signature or GUID: BootDiskFromHardDriveNode. A hybrid
+ *         image's stick may be found as a CD instead (a CD-ROM node, its
+ *         El Torito image); then the whole disk is asked, as by the
+ *         BIOS loader: BootDiskOfImage in common.h.
  *
  * An identity of zeroes is none: an image made without one (mkiso
  * writes a random non-zero signature in each since usb-disk-2) is not
@@ -99,9 +102,21 @@ static inline uint32_t BootDiskFromHardDriveNode(const uint8_t *Node, uint8_t Id
     return Kind;
 }
 
+/* A media node that is a part of a disk: the "hard drive" node (a
+ * partition) or the CD-ROM one (an El Torito image). The first in a path
+ * is the part of the disk itself; one after it is a part of that part. */
+static inline int BootDiskIsPartNode(const uint8_t *Node)
+{
+    return Node[0] == 4 && (Node[1] == 1 || Node[1] == 2);
+}
+
 /* Walks a whole device path (nodes until the end node, type 0x7F) for
- * its hard drive node's identity. At most `Limit` bytes are looked at,
- * so a broken path cannot run on. */
+ * the identity in its first hard drive or CD-ROM node (a CD's has none).
+ * Not a later one's: EDK2 takes a hybrid stick for a CD, and the boot
+ * image in it - a FAT, whose first sector looks like an MBR - for a disk
+ * of its own, so that path is .../CD-ROM/HD, the HD node's signature
+ * whatever that sector holds (stick64-test, TheTaaJ's night-b19). At
+ * most `Limit` bytes are looked at, so a broken path cannot run on. */
 static inline uint32_t BootDiskFromDevicePath(const uint8_t *Path, uint32_t Limit, uint8_t Id[16], uint32_t *Length)
 {
     uint32_t At = 0;
@@ -110,8 +125,7 @@ static inline uint32_t BootDiskFromDevicePath(const uint8_t *Path, uint32_t Limi
     while (Path && At + 4 <= Limit && Path[At] != 0x7F) {
         uint32_t NodeLength = Path[At + 2] | (uint32_t)Path[At + 3] << 8;
         if (NodeLength < 4 || At + NodeLength > Limit) break;
-        uint32_t Kind = BootDiskFromHardDriveNode(Path + At, Id, Length);
-        if (Kind != TAAJ_BOOT_DISK_NONE) return Kind;
+        if (BootDiskIsPartNode(Path + At)) return BootDiskFromHardDriveNode(Path + At, Id, Length);
         At += NodeLength;
     }
     return TAAJ_BOOT_DISK_NONE;
@@ -197,11 +211,12 @@ static inline int BootDiskVolumeId(const uint8_t *Slot0, const uint8_t *Slot1, u
 }
 
 /* The whole disk's device path, from the loader's own (UEFI, usb-volid-1):
- * the nodes before the first hard-drive node (the partition), then an
+ * the nodes before the first hard-drive or CD-ROM node (the partition,
+ * or the boot image a hybrid stick was found to have as a CD), then an
  * end node - what LocateDevicePath takes to find the disk's own Block
  * I/O, which reaches every partition, TaajFS's too. Into `Out` (at most
- * `OutMax` bytes); its length, or 0: no hard-drive node (the loader came
- * from a whole disk or a CD), or no room. At most `Limit` bytes of
+ * `OutMax` bytes); its length, or 0: neither node (the loader came
+ * from a whole disk), or no room. At most `Limit` bytes of
  * `Path` are looked at. */
 static inline uint32_t BootDiskWholeDiskPath(const uint8_t *Path, uint32_t Limit, uint8_t *Out, uint32_t OutMax)
 {
@@ -209,7 +224,7 @@ static inline uint32_t BootDiskWholeDiskPath(const uint8_t *Path, uint32_t Limit
     while (Path && At + 4 <= Limit && Path[At] != 0x7F) {
         uint32_t NodeLength = Path[At + 2] | (uint32_t)Path[At + 3] << 8;
         if (NodeLength < 4 || At + NodeLength > Limit) return 0;
-        if (Path[At] == 4 && Path[At + 1] == 1) {
+        if (BootDiskIsPartNode(Path + At)) {
             if (At == 0 || At + 4 > OutMax) return 0;
             for (uint32_t i = 0; i < At; i++) Out[i] = Path[i];
             Out[At] = 0x7F; Out[At + 1] = 0xFF; Out[At + 2] = 4; Out[At + 3] = 0;

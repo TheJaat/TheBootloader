@@ -135,65 +135,78 @@ static EFI_STATUS ReadFile(const CHAR16 *Path, void **Buffer, UINTN *Size)
 
 /* ---- the boot disk (TheTaaJ K78) -------------------------------------- */
 
-/* The disk this loader came from, as written on it: the firmware's
- * device path for the partition ends in a "hard drive" node carrying the
- * disk's MBR signature or GPT GUID (bootdisk.h). Its kind, or
- * TAAJ_BOOT_DISK_NONE if it was a CD (a CD-ROM node) or the firmware
- * gives no path. Both loaders: the PC's puts it in the TaajBoot info,
- * AArch64's in /chosen. */
-static uint32_t BootDiskOfImage(uint8_t Id[16], uint32_t *Length)
+/* The whole disk this loader came from: its Block I/O, found from the
+ * loader's own device path cut before its partition or boot image
+ * (BootDiskWholeDiskPath), and its first two sectors, read into
+ * DiskStart. Only a disk of 512-byte blocks: a CD (2048) is none, and
+ * its first sectors, a hybrid image's, describe a stick. Only reads.
+ * 1, or 0. Before ExitBootServices. */
+static EFI_BLOCK_IO_PROTOCOL *WholeDisk;
+static uint8_t DiskStart[1024] __attribute__((aligned(4096)));
+
+static int FindWholeDisk(const uint8_t *Path)
+{
+    EFI_GUID BlockIoGuid = { 0x964e5b21, 0x6459, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } };
+    static uint8_t Whole[1024];
+    EFI_HANDLE Disk;
+    if (!BootDiskWholeDiskPath(Path, 1024, Whole, sizeof Whole)) return 0;
+    void *Remaining = Whole;
+    if (EFI_ERROR(BS->LocateDevicePath(&BlockIoGuid, &Remaining, &Disk))) return 0;
+    /* The disk itself, not a partition matched part way. */
+    if (*(const uint8_t *)Remaining != 0x7F) return 0;
+    if (EFI_ERROR(BS->HandleProtocol(Disk, &BlockIoGuid, (void **)&WholeDisk))) return 0;
+    if (!WholeDisk->Media || !WholeDisk->Media->MediaPresent || WholeDisk->Media->LogicalPartition || WholeDisk->Media->BlockSize != 512) return 0;
+    return !EFI_ERROR(WholeDisk->ReadBlocks(WholeDisk, WholeDisk->Media->MediaId, 0, sizeof DiskStart, DiskStart));
+}
+
+/* This loader's own device path, or 0. */
+static const uint8_t *PathOfImage(void)
 {
     EFI_GUID LoadedImageGuid = EFI_LOADED_IMAGE_PROTOCOL_GUID;
     EFI_GUID DevicePathGuid  = { 0x09576e91, 0x6d3f, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } };
     EFI_LOADED_IMAGE_PROTOCOL *Loaded;
     const uint8_t *Path;
-    *Length = 0;
-    if (EFI_ERROR(BS->HandleProtocol(Image, &LoadedImageGuid, (void **)&Loaded))) return TAAJ_BOOT_DISK_NONE;
-    if (EFI_ERROR(BS->HandleProtocol(Loaded->DeviceHandle, &DevicePathGuid, (void **)&Path))) return TAAJ_BOOT_DISK_NONE;
-    /* A path is a few dozen bytes; 1 KiB bounds a broken one. */
-    return BootDiskFromDevicePath(Path, 1024, Id, Length);
+    if (EFI_ERROR(BS->HandleProtocol(Image, &LoadedImageGuid, (void **)&Loaded))) return 0;
+    if (EFI_ERROR(BS->HandleProtocol(Loaded->DeviceHandle, &DevicePathGuid, (void **)&Path))) return 0;
+    return Path;
+}
+
+/* The disk this loader came from, as written on it: the firmware's
+ * device path for the partition has a "hard drive" node carrying the
+ * disk's MBR signature or GPT GUID (bootdisk.h). EDK2 takes a hybrid
+ * image on a stick for a CD, whose node carries none: then from the
+ * disk's own first two sectors, as the BIOS loader does. Its kind, or
+ * TAAJ_BOOT_DISK_NONE if it was a CD or the firmware gives no path. Both
+ * loaders: the PC's puts it in the TaajBoot info, AArch64's in /chosen.
+ * A path is a few dozen bytes; 1 KiB bounds a broken one. */
+static uint32_t BootDiskOfImage(uint8_t Id[16], uint32_t *Length)
+{
+    const uint8_t *Path = PathOfImage();
+    uint32_t Kind = BootDiskFromDevicePath(Path, 1024, Id, Length);
+    if (Kind == TAAJ_BOOT_DISK_NONE && FindWholeDisk(Path)) Kind = BootDiskFromSectors(DiskStart, DiskStart + 512, Id, Length);
+    return Kind;
 }
 
 /* The boot disk's TaajFS volume id (TheTaaJ K78, usb-volid-1): the
- * whole disk's Block I/O found from the loader's own device path cut
- * before its partition (BootDiskWholeDiskPath), then bootdisk.h's
- * BootDiskVolumeIdOfDisk reading through it - only a disk of 512-byte
- * blocks, only reads. 1 with `Id` filled, or 0. Before ExitBootServices. */
-static EFI_BLOCK_IO_PROTOCOL *VolumeDisk;
+ * whole disk found, then bootdisk.h's BootDiskVolumeIdOfDisk reading
+ * through it. 1 with `Id` filled, or 0. Before ExitBootServices. */
 /* One block, aligned for any IoAlign a controller asks (at most a page). */
 static uint8_t VolumeBlock[512] __attribute__((aligned(4096)));
-static uint8_t VolumeStart[1024] __attribute__((aligned(4096)));
 
 static int ReadVolumeDisk(void *Context, uint64_t Sector, uint8_t *Buffer)
 {
     (void)Context;
-    if (Sector > VolumeDisk->Media->LastBlock) return -1;
-    if (EFI_ERROR(VolumeDisk->ReadBlocks(VolumeDisk, VolumeDisk->Media->MediaId, Sector, 512, VolumeBlock))) return -1;
+    if (Sector > WholeDisk->Media->LastBlock) return -1;
+    if (EFI_ERROR(WholeDisk->ReadBlocks(WholeDisk, WholeDisk->Media->MediaId, Sector, 512, VolumeBlock))) return -1;
     for (int i = 0; i < 512; i++) Buffer[i] = VolumeBlock[i];
     return 0;
 }
 
 static int VolumeIdOfImage(uint8_t Id[16])
 {
-    EFI_GUID LoadedImageGuid = EFI_LOADED_IMAGE_PROTOCOL_GUID;
-    EFI_GUID DevicePathGuid  = { 0x09576e91, 0x6d3f, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } };
-    EFI_GUID BlockIoGuid     = { 0x964e5b21, 0x6459, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } };
-    static uint8_t Whole[1024];
-    EFI_LOADED_IMAGE_PROTOCOL *Loaded;
-    const uint8_t *Path;
-    EFI_HANDLE Disk;
     BootDiskCopy(Id, 0, 0);
-    if (EFI_ERROR(BS->HandleProtocol(Image, &LoadedImageGuid, (void **)&Loaded))) return 0;
-    if (EFI_ERROR(BS->HandleProtocol(Loaded->DeviceHandle, &DevicePathGuid, (void **)&Path))) return 0;
-    if (!BootDiskWholeDiskPath(Path, 1024, Whole, sizeof Whole)) return 0;
-    void *Remaining = Whole;
-    if (EFI_ERROR(BS->LocateDevicePath(&BlockIoGuid, &Remaining, &Disk))) return 0;
-    /* The disk itself, not a partition matched part way. */
-    if (*(const uint8_t *)Remaining != 0x7F) return 0;
-    if (EFI_ERROR(BS->HandleProtocol(Disk, &BlockIoGuid, (void **)&VolumeDisk))) return 0;
-    if (!VolumeDisk->Media || !VolumeDisk->Media->MediaPresent || VolumeDisk->Media->LogicalPartition || VolumeDisk->Media->BlockSize != 512) return 0;
-    if (EFI_ERROR(VolumeDisk->ReadBlocks(VolumeDisk, VolumeDisk->Media->MediaId, 0, 1024, VolumeStart))) return 0;
-    return BootDiskVolumeIdOfDisk(VolumeStart, VolumeStart + 512, ReadVolumeDisk, 0, Id);
+    if (!FindWholeDisk(PathOfImage())) return 0;
+    return BootDiskVolumeIdOfDisk(DiskStart, DiskStart + 512, ReadVolumeDisk, 0, Id);
 }
 
 #endif /* __UEFI_COMMON_H__ */

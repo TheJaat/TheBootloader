@@ -244,6 +244,27 @@ void bootdisk_tests(void)
     Node[1] = 2;
     CHECK(BootDiskFromDevicePath(Path, sizeof Path, Id, &Length) == TAAJ_BOOT_DISK_NONE, "a CD's node taken");
     Node[1] = 1;
+    /* A hybrid stick as OVMF gives it (read out of it, night-b19): ACPI,
+     * PCI, USB, a CD-ROM node (entry 1, from 0xA8, 0x8000 sectors), and
+     * in that a "hard drive" of its own, the boot image's FAT taken for
+     * an MBR. That one's signature is not the stick's - whatever its
+     * bytes - and the stick's path ends before the CD-ROM node. */
+    {
+        static uint8_t Stick[104] = {
+            0x02, 0x01, 0x0c, 0x00, 0xd0, 0x41, 0x03, 0x0a, 0, 0, 0, 0,
+            0x01, 0x01, 0x06, 0x00, 0x00, 0x03,
+            0x03, 0x05, 0x06, 0x00, 0x00, 0x00,
+            0x04, 0x02, 0x18, 0x00, 1, 0, 0, 0, 0xa8, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x80, 0, 0, 0, 0, 0, 0,
+            0x04, 0x01, 0x2a, 0x00, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x70, 0x23, 0, 0, 0, 0, 0, 0,
+        };
+        static uint8_t Out[104];
+        Stick[88] = 1; Stick[89] = 1; Stick[90] = 0x7F; Stick[91] = 0xFF; Stick[92] = 4;
+        CHECK(BootDiskFromDevicePath(Stick, sizeof Stick, Id, &Length) == TAAJ_BOOT_DISK_NONE, "a hybrid stick's path has no identity in it");
+        Stick[72] = 0x55;
+        CHECK(BootDiskFromDevicePath(Stick, sizeof Stick, Id, &Length) == TAAJ_BOOT_DISK_NONE, "the boot image's bytes taken for the stick's signature");
+        CHECK(BootDiskWholeDiskPath(Stick, sizeof Stick, Out, sizeof Out) == 28 && Out[18] == 3 && Out[24] == 0x7F && Out[25] == 0xFF && Out[26] == 4,
+              "the stick's own path not cut before its CD-ROM node");
+    }
     /* A broken path (a node of length 0, or running past the limit):
      * stops, takes nothing. */
     Path[2] = 0;
@@ -276,8 +297,11 @@ void bootdisk_tests(void)
         CHECK(Out[0] == 1 && Out[6] == 3 && Out[Hd] == 0x7F && Out[Hd + 1] == 0xFF && Out[Hd + 2] == 4, "the disk's path: its nodes, then the end");
         CHECK(BootDiskWholeDiskPath(P, sizeof P, Out, Hd + 3) == 0, "a path cut into too little room");
         CHECK(BootDiskWholeDiskPath(P, Hd + 10, Out, sizeof Out) == 0, "a node past the limit taken");
-        P[Hd] = 4; P[Hd + 1] = 2;                                       /* a CD's node: no partition */
-        CHECK(BootDiskWholeDiskPath(P, sizeof P, Out, sizeof Out) == 0, "a path with no hard-drive node cut");
+        P[Hd + 1] = 2;                                                  /* a CD's node: cut before it too */
+        CHECK(BootDiskWholeDiskPath(P, sizeof P, Out, sizeof Out) == Hd + 4, "the disk's path not cut before its boot image");
+        P[Hd + 1] = 3;                                                  /* neither */
+        CHECK(BootDiskWholeDiskPath(P, sizeof P, Out, sizeof Out) == 0, "a path with no part of a disk in it cut");
+        P[Hd + 1] = 2;
         P[2] = 2;                                                       /* a node shorter than 4 */
         CHECK(BootDiskWholeDiskPath(P, sizeof P, Out, sizeof Out) == 0, "a broken node walked over");
     }
