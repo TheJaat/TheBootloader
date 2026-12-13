@@ -63,8 +63,9 @@ tools:
 	@echo "$(GREEN)Building tools...$(RESET)"
 	$(MAKE) -C tools ROOT_DIR=$(ROOT_DIR)
 
-# Just increment the build version in every build
-increase-build:
+# Just increment the build version in every build. Its tool first: with
+# -j in a fresh tree it ran before the tool was linked (Error 127).
+increase-build: tools
 	@echo "$(CYAN)Incrementing build version...$(RESET)"
 	$(BUILD_DIR)/tools/revision/revision build gcc
 
