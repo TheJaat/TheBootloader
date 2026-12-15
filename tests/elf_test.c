@@ -117,6 +117,16 @@ static void loads_a_good_64_bit_kernel(void)
     CHECK(g_kernelEntry64 == WINDOW + 0x100010, "the entry, virtual");
 }
 
+/* K135: the kernel is linked position-independent (ET_DYN), at the
+ * window's address, its file holding the linked addresses: this loader
+ * loads it as it loads an executable. */
+static void loads_a_position_independent_64_bit_kernel(void)
+{
+    good64();
+    h64()->e_type = ET_DYN;
+    CHECK(load() == 1, "a position-independent kernel (ET_DYN) is loaded");
+}
+
 static void loads_an_identity_mapped_64_bit_kernel(void)
 {
     good64();
@@ -153,8 +163,8 @@ static void refuses_bad_64_bit_kernels(void)
     refuses64("big-endian", "Not little-endian");
     good64(); h64()->e_machine = 183;
     refuses64("an AArch64 kernel", "Not an x86_64 ELF");
-    good64(); h64()->e_type = ET_DYN;
-    refuses64("position-independent (ET_DYN)", "Not an executable ELF");
+    good64(); h64()->e_type = ET_REL;
+    refuses64("an object file (ET_REL)", "Not an executable ELF");
     good64(); h64()->e_phnum = 0;
     refuses64("no program headers", "Bad program header table");
     good64(); h64()->e_phentsize = 32;
@@ -410,6 +420,7 @@ void elf_tests(const char *real_kernel)
 {
     loads_a_good_64_bit_kernel();
     loads_an_identity_mapped_64_bit_kernel();
+    loads_a_position_independent_64_bit_kernel();
     refuses_bad_64_bit_kernels();
     loads_and_refuses_32_bit_kernels();
     loads_a_kernel_past_the_old_3_mib_wall();

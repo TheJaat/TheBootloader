@@ -357,6 +357,7 @@ int run(int argc, char **argv)
     longmode_tests();
     crashrec_tests();
     bootdisk_tests();
+    relocate_tests(real_kernel);
 
     out("stage2 host tests: ");
     out_dec((uint32_t)checks_run);

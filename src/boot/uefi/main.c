@@ -29,6 +29,7 @@
 #include "efi.h"
 #include "common.h"
 #include "elf64.h"
+#include "relocate.h"
 #include "taajboot.h"
 #include "menu.h"
 #include "ab.h"
@@ -61,6 +62,13 @@
  * number of the window's 2 MiB pages, which the window then maps it at
  * (BuildPageTables). The kernel reads it from the boot info. */
 static uint64_t g_Moved;
+
+/* How many of the kernel's relocations were applied (K135): a kernel
+ * linked position-independent has one for each address it holds as
+ * data. The virtual move they are applied for is 0 until the kernel can
+ * run elsewhere than where it is linked (K135's kernel step); applying
+ * them for 0 checks each word holds its linked address, every boot. */
+static uint64_t g_Relocated;
 
 
 /* A random number for the kernel's place: RDRAND where the CPU has it
@@ -102,7 +110,7 @@ static EFI_STATUS LoadKernel(const uint8_t *File, UINTN FileSize,
         || *(const uint32_t *)Header->e_ident != ELF_MAGIC
         || Header->e_ident[4] != ELF_CLASS_64
         || Header->e_ident[5] != ELF_DATA_LSB
-        || Header->e_type != ELF_TYPE_EXEC
+        || (Header->e_type != ELF_TYPE_EXEC && Header->e_type != ELF_TYPE_DYN)
         || Header->e_machine != ELF_MACHINE_X86_64
         || Header->e_phentsize != sizeof(Elf64_Phdr)
         || Header->e_phoff + (uint64_t)Header->e_phnum * sizeof(Elf64_Phdr) > FileSize) {
@@ -177,6 +185,17 @@ static EFI_STATUS LoadKernel(const uint8_t *File, UINTN FileSize,
         uint8_t *Target = (uint8_t *)(uintptr_t)(S->p_paddr + g_Moved);
         memcpy(Target, File + S->p_offset, S->p_filesz);
         memset(Target + S->p_filesz, 0, S->p_memsz - S->p_filesz);
+    }
+
+    /* Its relocations (K135), in the copy - where its bytes are now, at
+     * Low + g_Moved physical, linked at KERNEL_WINDOW + Low. */
+    const char *Why = RelocateKernel((uint8_t *)(uintptr_t)(Low + g_Moved), KERNEL_WINDOW + Low,
+                                     High - Low, Segments, Header->e_phnum, 0, &g_Relocated);
+    if (Why) {
+        Print(L"TheTaaJBoot: the kernel's relocations: ");
+        PrintAscii(Why);
+        Print(L"\r\n");
+        return EFI_LOAD_ERROR;
     }
 
     Info->KernelPhysical = Low + g_Moved;
@@ -765,6 +784,11 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         Print(L" (moved ");
         PrintDecimal(g_Moved >> 20);
         Print(L" MiB up)");
+    }
+    if (g_Relocated) {
+        Print(L", ");
+        PrintDecimal(g_Relocated);
+        Print(L" relocations checked");
     }
     Print(L", entry ");
     PrintHex(Entry);

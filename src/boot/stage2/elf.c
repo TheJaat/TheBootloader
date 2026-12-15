@@ -281,7 +281,12 @@ static int load_elf64(void)
 		boot_print("[load_elf64], Not an x86_64 ELF (e_machine).\n");
 		return 0;
 	}
-	if (header->e_type != ET_EXEC) {
+	/* ET_DYN too (K135): the kernel is linked position-independent,
+	 * at the window's address, and its file holds the linked addresses
+	 * (-z apply-dynamic-relocs). This loader puts it where it is linked
+	 * - virtually; physically it may move it 2 MiB steps up - so it
+	 * applies none of its relocations. */
+	if (header->e_type != ET_EXEC && header->e_type != ET_DYN) {
 		boot_print("[load_elf64], Not an executable ELF (e_type).\n");
 		return 0;
 	}

@@ -12,6 +12,7 @@
 #define ELF_CLASS_64    2               /* e_ident[4] */
 #define ELF_DATA_LSB    1               /* e_ident[5]: little-endian */
 #define ELF_TYPE_EXEC   2
+#define ELF_TYPE_DYN    3               /* position-independent: the kernel since K135 */
 #define ELF_MACHINE_X86_64 62
 
 #define PT_LOAD         1
