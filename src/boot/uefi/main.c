@@ -70,6 +70,13 @@ static uint64_t g_Moved;
  * them for 0 checks each word holds its linked address, every boot. */
 static uint64_t g_Relocated;
 
+/* How far up the kernel's virtual addresses are moved from where they
+ * are linked (K135): a whole number of 2 MiB pages, the image staying in
+ * the window's gigabyte. 0 unless the command line says "slide=random";
+ * the relocations are applied for it, the window mapped for it, the
+ * entry moved by it, and the boot info's KernelVirtual tells the kernel. */
+static uint64_t g_Slide;
+
 
 /* A random number for the kernel's place: RDRAND where the CPU has it
  * (CPUID 1, ECX bit 30), the time-stamp counter mixed in always. Not a
@@ -100,9 +107,10 @@ static uint64_t Entropy(void)
  * checks the BIOS loader's load_elf64 makes - moved up by g_Moved
  * (K135): to the first place up from where it is linked that the
  * firmware has free (the linked place itself, mostly), or with RANDOM
- * to a random one of them. */
+ * to a random one of them. With SLIDE, its virtual addresses are moved
+ * too, to a random place in the window (g_Slide). */
 static EFI_STATUS LoadKernel(const uint8_t *File, UINTN FileSize,
-                             TaajBootInfo_t *Info, uint64_t *Entry, int Random)
+                             TaajBootInfo_t *Info, uint64_t *Entry, int Random, int Slide)
 {
     const Elf64_Ehdr *Header = (const Elf64_Ehdr *)File;
 
@@ -187,10 +195,18 @@ static EFI_STATUS LoadKernel(const uint8_t *File, UINTN FileSize,
         memset(Target + S->p_filesz, 0, S->p_memsz - S->p_filesz);
     }
 
+    /* SLIDE: one of the 2 MiB steps up that keep all of the image in the
+     * window's gigabyte (High + g_Slide at most KERNEL_WINDOW_SIZE), never
+     * 0 - a kernel that cannot be relocated (ET_EXEC) is not moved. */
+    uint64_t Slides = (KERNEL_WINDOW_SIZE - High) / TWO_MIB;
+    if (Slide && Header->e_type == ELF_TYPE_DYN && Slides > 0)
+        g_Slide = (1 + Entropy() % Slides) * TWO_MIB;
+
     /* Its relocations (K135), in the copy - where its bytes are now, at
-     * Low + g_Moved physical, linked at KERNEL_WINDOW + Low. */
+     * Low + g_Moved physical, linked at KERNEL_WINDOW + Low - for the
+     * slide: refused before any word is written. */
     const char *Why = RelocateKernel((uint8_t *)(uintptr_t)(Low + g_Moved), KERNEL_WINDOW + Low,
-                                     High - Low, Segments, Header->e_phnum, 0, &g_Relocated);
+                                     High - Low, Segments, Header->e_phnum, g_Slide, &g_Relocated);
     if (Why) {
         Print(L"TheTaaJBoot: the kernel's relocations: ");
         PrintAscii(Why);
@@ -199,9 +215,9 @@ static EFI_STATUS LoadKernel(const uint8_t *File, UINTN FileSize,
     }
 
     Info->KernelPhysical = Low + g_Moved;
-    Info->KernelVirtual  = KERNEL_WINDOW + Low;
+    Info->KernelVirtual  = KERNEL_WINDOW + Low + g_Slide;
     Info->KernelSize     = High - Low;
-    *Entry = Header->e_entry;
+    *Entry = Header->e_entry + g_Slide;
     return EFI_SUCCESS;
 }
 
@@ -366,8 +382,10 @@ static uint64_t FindSmbios(void)
 /* Like the BIOS loader's tables, all 2 MiB pages:
  *
  *   identity       0 .. Gigabytes GiB -> the same physical addresses
- *   kernel window  KERNEL_WINDOW + x  -> x + g_Moved, for x below 1 GiB
- *                  (where LoadKernel put the kernel, K135)
+ *   kernel window  KERNEL_WINDOW + g_Slide + x -> x + g_Moved, up to the
+ *                  window's gigabyte (where LoadKernel put the kernel's
+ *                  bytes, and the virtual addresses it moved it to, K135;
+ *                  below g_Slide, nothing)
  *
  * The protocol promises the first 4 GiB identity-mapped. On UEFI, RAM
  * above 4 GiB may hold things the jump still needs - this loader's own
@@ -404,8 +422,8 @@ static EFI_STATUS BuildPageTables(uint64_t Gigabytes, uint64_t *Root)
 
     Pml4[511] = (uint64_t)(uintptr_t)WindowPdpt | Table;
     WindowPdpt[510] = (uint64_t)(uintptr_t)WindowPd | Table;
-    for (uint64_t j = 0; j < 512; j++) {
-        WindowPd[j] = (j * TWO_MIB + g_Moved) | Huge;
+    for (uint64_t j = g_Slide / TWO_MIB; j < 512; j++) {
+        WindowPd[j] = (j * TWO_MIB - g_Slide + g_Moved) | Huge;
     }
 
     *Root = Address;
@@ -727,7 +745,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     uint8_t *EfiMap = (uint8_t *)(Regions + RegionCapacity);
 
     uint64_t Entry;
-    Status = LoadKernel(File, FileSize, Info, &Entry, LineHas(CommandLine, "place=random"));
+    Status = LoadKernel(File, FileSize, Info, &Entry, LineHas(CommandLine, "place=random"),
+                        LineHas(CommandLine, "slide=random"));
     if (EFI_ERROR(Status)) FAIL(L"cannot load the kernel", Status);
     BS->FreePool(File);
 
@@ -788,7 +807,12 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     if (g_Relocated) {
         Print(L", ");
         PrintDecimal(g_Relocated);
-        Print(L" relocations checked");
+        Print(g_Slide ? L" relocations applied" : L" relocations checked");
+    }
+    if (g_Slide) {
+        Print(L" (virtual ");
+        PrintDecimal(g_Slide >> 20);
+        Print(L" MiB up)");
     }
     Print(L", entry ");
     PrintHex(Entry);
