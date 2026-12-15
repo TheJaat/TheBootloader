@@ -72,7 +72,10 @@ static uint64_t g_Relocated;
 
 /* How far up the kernel's virtual addresses are moved from where they
  * are linked (K135): a whole number of 2 MiB pages, the image staying in
- * the window's gigabyte. 0 unless the command line says "slide=random";
+ * the window's gigabyte. Random on every boot (K135's last step,
+ * k135-kaslr-3) unless the command line says "noslide" - for debugging
+ * at the linked addresses; "slide=random", from before it was the
+ * default, still means the same;
  * the relocations are applied for it, the window mapped for it, the
  * entry moved by it, and the boot info's KernelVirtual tells the kernel. */
 static uint64_t g_Slide;
@@ -746,7 +749,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
 
     uint64_t Entry;
     Status = LoadKernel(File, FileSize, Info, &Entry, LineHas(CommandLine, "place=random"),
-                        LineHas(CommandLine, "slide=random"));
+                        !LineHas(CommandLine, "noslide"));
     if (EFI_ERROR(Status)) FAIL(L"cannot load the kernel", Status);
     BS->FreePool(File);
 
