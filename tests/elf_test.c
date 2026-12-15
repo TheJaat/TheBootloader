@@ -120,11 +120,41 @@ static void loads_a_good_64_bit_kernel(void)
 /* K135: the kernel is linked position-independent (ET_DYN), at the
  * window's address, its file holding the linked addresses: this loader
  * loads it as it loads an executable. */
+extern unsigned long long g_kernelSlide, g_kernelMoved;
+
 static void loads_a_position_independent_64_bit_kernel(void)
 {
     good64();
+    CHECK(load() == 1 && g_kernelSlide == 0, "an executable (ET_EXEC) is never moved virtually");
+    good64();
     h64()->e_type = ET_DYN;
     CHECK(load() == 1, "a position-independent kernel (ET_DYN) is loaded");
+    /* K135's BIOS step (k135-bios-1): and run at a random 2 MiB step up,
+     * all of it still in the window's gigabyte, the entry and the
+     * lowest address handed over moved with it; its bytes are where
+     * they were. */
+    CHECK(g_kernelSlide != 0 && g_kernelSlide % 0x200000 == 0, "moved virtually by a whole number of 2 MiB pages, never 0");
+    CHECK(g_kernelEnd + g_kernelSlide <= 0x40000000u, "all of it still inside the window's gigabyte");
+    CHECK(g_kernelVirtual == WINDOW + 0x100000 + g_kernelSlide && g_kernelEntry64 == WINDOW + 0x100010 + g_kernelSlide,
+          "its lowest address and entry moved with it");
+    CHECK(g_kernelAddress == 0x100000 && g_kernelMoved == 0, "its bytes at their linked place");
+    CHECK(printed_contains("Its addresses moved up"), "and it says so");
+    /* Random: forty loads do not all land on one step. */
+    unsigned long long first = g_kernelSlide;
+    int differ = 0;
+    for (int i = 0; i < 40 && !differ; i++) {
+        good64();
+        h64()->e_type = ET_DYN;
+        differ = load() == 1 && g_kernelSlide != first;
+    }
+    CHECK(differ, "a different step on another load");
+    /* Identity-mapped segments cannot move: not slid either. */
+    good64();
+    h64()->e_type = ET_DYN;
+    ph64(0)->p_vaddr = 0x100000;
+    ph64(1)->p_vaddr = 0x101000;
+    h64()->e_entry = 0x100010;
+    CHECK(load() == 1 && g_kernelSlide == 0 && g_kernelEntry64 == 0x100010, "an identity-mapped ET_DYN kernel is not moved");
 }
 
 static void loads_an_identity_mapped_64_bit_kernel(void)
@@ -290,6 +320,7 @@ static void loads_a_kernel_past_the_old_3_mib_wall(void)
 }
 
 extern unsigned long long g_kernelMoved;
+extern unsigned long long g_kernelRelocated;
 
 /* A hole at 1 MiB + 4 KiB, where good64's data segment is linked. */
 static const MemoryRegion holed[] = {
@@ -410,7 +441,11 @@ static void the_build_s_kernel(const char *path)
     g_kernelSize = (int)size;
     printed_clear();
     CHECK(load() == 1 && g_kernelIs64, "the build's own kernel loads, as 64-bit, read from its file in place");
-    CHECK(g_kernelEntry64 == ((Elf64_Header *)real)->e_entry, "its entry is the file's");
+    /* K135's BIOS step: the build's kernel is position-independent, so
+     * it is run at a random step up, its relocations applied for it. */
+    CHECK(g_kernelSlide != 0, "the build's kernel is moved virtually (K135)");
+    CHECK(g_kernelRelocated > 0, "its relocations were applied");
+    CHECK(g_kernelEntry64 == ((Elf64_Header *)real)->e_entry + g_kernelSlide, "its entry is the file's, moved with it");
     CHECK(g_kernelEntry64 >= WINDOW, "in the kernel window: a higher-half kernel");
     CHECK(g_kernelAddress >= 0x100000 && g_kernelEnd <= 0x40000000u, "between 1 MiB and 1 GiB");
     file = kept;

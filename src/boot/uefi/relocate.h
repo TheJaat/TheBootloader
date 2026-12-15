@@ -8,7 +8,8 @@
  * gets `Slide` added.
  *
  * Self-contained - no firmware, no library - so the code that boots is
- * the code the host tests run (bootloader/tests/relocate_test.c, built
+ * the code the host tests run, from both loaders (the BIOS one's
+ * stage2/elf.c too since K135's BIOS step, k135-bios-1) (bootloader/tests/relocate_test.c, built
  * 32-bit as stage 2's tests are: everything here is offsets, never a
  * 64-bit pointer).
  *
@@ -20,7 +21,11 @@
  * the wrong table, or a damaged kernel, and stops before it runs it. */
 
 #include <stdint.h>
+/* The BIOS loader's stage 2 has its own Elf64_Phdr (stage2's elf.h, the
+ * same fields), and says so: two definitions of one type do not build. */
+#ifndef RELOCATE_HAVE_ELF64
 #include "elf64.h"
+#endif
 
 #define PT_DYNAMIC          2
 #define DT_NULL             0

@@ -115,6 +115,21 @@ static void the_window_follows_a_moved_kernel(void)
     g_kernelMoved = 0;
     BuildPageTables();
     CHECK(walk(0xFFFFFFFF80100000ULL) == 0x100000, "not moved: as linked");
+
+    /* K135's BIOS step: its addresses 10 MiB up and its bytes 4 MiB up -
+     * KERNEL_WINDOW + slide + x is physical x + moved, and nothing is
+     * mapped below the slide, so a linked address left unrelocated
+     * faults instead of reading some other byte. */
+    g_kernelSlide = 5 * TWO_MIB;
+    g_kernelMoved = 2 * TWO_MIB;
+    BuildPageTables();
+    CHECK(walk(0xFFFFFFFF80100000ULL + 5 * TWO_MIB) == 0x500000, "slid 10 MiB, moved 4: the kernel's 1 MiB is physical 5 MiB");
+    CHECK(WindowPd[0] == 0 && WindowPd[4] == 0, "below the slide, nothing mapped");
+    CHECK(WindowPd[5] != 0 && WindowPd[511] != 0, "from the slide up, mapped");
+    CHECK(walk(0x100000) == 0x100000, "the identity map is not moved");
+    g_kernelSlide = 0;
+    g_kernelMoved = 0;
+    BuildPageTables();
 }
 
 /* ---- the memory map ------------------------------------------------------ */
@@ -236,6 +251,10 @@ static void this_cpu_can_run_long_mode(void)
 
 void longmode_tests(void)
 {
+    /* As stage 2 starts: the ELF tests, run first, leave a kernel's
+     * move and slide behind (K135). */
+    g_kernelMoved = 0;
+    g_kernelSlide = 0;
     the_page_tables_map_what_the_kernel_needs();
     the_window_follows_a_moved_kernel();
     the_memory_map_is_handed_over();

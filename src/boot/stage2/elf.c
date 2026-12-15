@@ -2,6 +2,11 @@
 #include <print.h>
 #include <mem.h>
 #include <constants.h>
+#include <stdint.h>
+/* The relocations, as the UEFI loader applies them (K135's BIOS step,
+ * k135-bios-1): the same code, host-tested once. */
+#define RELOCATE_HAVE_ELF64
+#include "../uefi/relocate.h"
 
 
 // Where load_kernel() staged the raw kernel.elf.
@@ -203,6 +208,47 @@ unsigned int       g_kernelIs64;
 /* How far up from its linked place the kernel was put (K135): a whole
  * number of 2 MiB; longmode.c maps the window there. 0 = linked place. */
 unsigned long long g_kernelMoved;
+
+/* How far up the kernel's virtual addresses were moved from where they
+ * are linked (K135's BIOS step, k135-bios-1): a random whole number of
+ * the window's 2 MiB pages, never 0, the image staying in the window's
+ * gigabyte - as the UEFI loader does since k135-kaslr-3. longmode.c
+ * maps the window for it; the boot info's KernelVirtual tells the
+ * kernel. 0 for a kernel that cannot be relocated (ET_EXEC), or one
+ * with a segment outside the window. The BIOS loader has no command
+ * line a person types, so no "noslide": a debugging boot at the linked
+ * addresses goes through the UEFI loader's menu (and gdb follows a
+ * slide anyway, by qOffsets). */
+unsigned long long g_kernelSlide;
+
+/* How many relocations were applied (or checked, with no slide). */
+unsigned long long g_kernelRelocated;
+
+/* A random number for the slide: RDRAND where the CPU has it (CPUID 1,
+ * ECX bit 30), the time-stamp counter always - the UEFI loader's
+ * Entropy(), here for the 32-bit stage 2. Stage 2 runs on CPUs that
+ * have long mode, which all have RDTSC and CPUID. */
+static uint32_t entropy(void)
+{
+	uint32_t low, high, a = 1, b, c = 0, d;
+	__asm__ volatile("rdtsc" : "=a"(low), "=d"(high));
+	uint64_t x = ((uint64_t)high << 32) | low;
+	__asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+	if (c & (1u << 30)) {
+		for (int i = 0; i < 10; i++) {
+			uint32_t r;
+			unsigned char ok;
+			__asm__ volatile("rdrand %0; setc %1" : "=r"(r), "=qm"(ok));
+			if (ok) { x ^= (uint64_t)r << 16; break; }
+		}
+	}
+	/* splitmix64's finish: every bit of x moves every bit of the answer. */
+	x += 0x9E3779B97F4A7C15ULL;
+	x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+	x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+	x ^= x >> 31;
+	return (uint32_t)(x >> 32) ^ (uint32_t)x;
+}
 unsigned long long g_kernelEntry64;
 unsigned long long g_kernelVirtual;     /* virtual address of g_kernelAddress */
 
@@ -307,6 +353,8 @@ static int load_elf64(void)
 	 * can be moved (K135) if the place it is linked for is not free. */
 	static Elf64_Phdr Kept[ELF64_SEGMENTS_MAX];
 	int Movable = 1;
+	Elf64_Phdr Dynamic;
+	int Dynamics = 0;
 	for (int i = 0; i < header->e_phnum; i++) {
 		/* One program header at a time, from the file: the table may be
 		 * anywhere in it, and no buffer holds the file any more. */
@@ -320,6 +368,13 @@ static int load_elf64(void)
 		unsigned long long Dest = phdr->p_paddr;
 		unsigned long long End  = Dest + phdr->p_memsz;
 
+		/* The dynamic table's header, for the relocations (K135). */
+		if (phdr->p_type == PT_DYNAMIC) {
+			if (Dynamics++ == 0) {
+				Dynamic = ph;
+			}
+			continue;
+		}
 		if (phdr->p_type != PT_LOAD || phdr->p_memsz == 0) {
 			continue;
 		}
@@ -422,11 +477,46 @@ static int load_elf64(void)
 			(int)(phdr->p_memsz - phdr->p_filesz));
 	}
 
+	/* The virtual move (K135's BIOS step): one of the 2 MiB steps up
+	 * that keep all of the image in the window's gigabyte, never 0, for
+	 * a kernel linked position-independent and all in the window. The
+	 * sizes are all below 1 GiB, so 32-bit arithmetic: stage 2 has no
+	 * 64-bit division. */
+	unsigned long long Slide = 0;
+	unsigned int Slides = (unsigned int)((KERNEL_WINDOW_SIZE - Highest) >> 21);  /* / TWO_MIB */
+	if (header->e_type == ET_DYN && Movable && Slides > 0) {
+		Slide = (unsigned long long)(1 + entropy() % Slides) * TWO_MIB;
+	}
+
+	/* Its relocations, applied where its bytes now are - checked with no
+	 * slide too, every boot: each word must hold its linked address, or
+	 * the kernel is damaged and is not run. Nothing is written unless
+	 * all of them are good. */
+	unsigned long long Relocated = 0;
+	const char *Why = RelocateKernel((uint8_t *)(unsigned int)(Lowest + Moved), LowestVirtual,
+	                                 Highest - Lowest, &Dynamic, Dynamics == 1 ? 1 : 0, Slide, &Relocated);
+	if (Dynamics > 1) {
+		Why = "two PT_DYNAMIC headers";
+	}
+	if (Why) {
+		boot_print("[load_elf64], The kernel's relocations: ");
+		boot_print((unsigned char *)Why);
+		boot_print(", refusing.\n");
+		return 0;
+	}
+	if (Slide) {
+		boot_print("[load_elf64], Its addresses moved up (K135), MiB: 0x");
+		boot_print_hex((unsigned int)(Slide >> 20));
+		boot_print("\n");
+	}
+
 	g_kernelMoved   = Moved;
+	g_kernelSlide   = Slide;
+	g_kernelRelocated = Relocated;
 	g_kernelAddress = (unsigned int)(Lowest + Moved);
 	g_kernelEnd     = (unsigned int)(Highest + Moved);
-	g_kernelVirtual = LowestVirtual;
-	g_kernelEntry64 = header->e_entry;
+	g_kernelVirtual = LowestVirtual + Slide;
+	g_kernelEntry64 = header->e_entry + Slide;
 	g_kernelIs64    = 1;
 
 	boot_print("[load_elf64], Loading Elf64 done.\n");

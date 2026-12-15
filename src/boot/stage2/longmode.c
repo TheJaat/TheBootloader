@@ -30,6 +30,7 @@ extern unsigned int       g_kernelAddress;  /* lowest physical byte */
 extern unsigned int       g_kernelEnd;      /* one past the highest */
 extern unsigned long long g_kernelVirtual;
 extern unsigned long long g_kernelMoved;    /* K135: 2 MiB steps up */
+extern unsigned long long g_kernelSlide;    /* K135: its addresses, 2 MiB steps up */
 /* vfs.c */
 extern unsigned int       g_ramdiskAddress;
 extern int                g_ramdiskSize;
@@ -135,10 +136,14 @@ static void BuildPageTables(void)
     /* The kernel window: where a higher-half kernel is linked. */
     Pml4[KERNEL_WINDOW_PML4] = (uint32_t)WindowPdpt | PAGE_PRESENT | PAGE_WRITABLE;
     WindowPdpt[KERNEL_WINDOW_PDPT] = (uint32_t)WindowPd | PAGE_PRESENT | PAGE_WRITABLE;
-    /* Shifted by as far as load_elf64 moved the kernel (K135): its
-     * linked addresses stay its addresses, whichever pages hold it. */
-    for (j = 0; j < 512; j++) {
-        WindowPd[j] = ((uint64_t)j * TWO_MIB + g_kernelMoved)
+    /* Shifted by as far as load_elf64 moved the kernel's bytes (K135),
+     * and by as far as it moved its addresses (g_kernelSlide, K135's
+     * BIOS step): KERNEL_WINDOW + slide + x is physical x + moved. The
+     * pages below the slide map nothing - as the UEFI loader's window -
+     * so a kernel that still used a linked address would fault at once,
+     * not run on quietly. */
+    for (j = (int)(g_kernelSlide >> 21); j < 512; j++) {  /* / TWO_MIB: no 64-bit division here */
+        WindowPd[j] = ((uint64_t)j * TWO_MIB - g_kernelSlide + g_kernelMoved)
                     | PAGE_PRESENT | PAGE_WRITABLE | PAGE_HUGE;
     }
 }
