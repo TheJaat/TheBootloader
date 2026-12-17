@@ -369,6 +369,108 @@ BITS 32
     pop ebp
     ret
 
+;; bios_wait_key(ticks): the next key through the BIOS (int 16h), waited
+;; for in real mode with interrupts on - AL its ASCII, AH its scan code -
+;; or -1 once `ticks` of the BIOS's clock (18.2 a second) have gone by
+;; with none; 0xFFFFFFFF waits for ever, 0 only looks. For the boot menu
+;; (menu.c, TheTaaJ K133). Through the BIOS, not the keyboard's ports: a
+;; PC's USB keyboard is a BIOS's to present, as int 16h. The clock is the
+;; BIOS's tick count at 0040:006C, which its timer interrupt moves only
+;; while interrupts are on - here; each change counts one, so midnight's
+;; wrap does not matter. `hlt` between looks: the next tick or key wakes
+;; it. Stage 2 masked every IRQ line on the PIC before protected mode
+;; (below, "Disable the all irq lines"), so the timer's IRQ 0 and the
+;; keyboard's IRQ 1 are unmasked for the wait and the old mask put back
+;; after: masked, the ticks never move and `hlt` never wakes. (int 13h in
+;; bios_transfer needs no IRQ: BIOSes poll their disks.) The PIC is not
+;; remapped in stage 2, so they reach the BIOS's own vectors 8 and 9.
+global bios_wait_key
+bios_wait_key:
+    push ebp
+    mov ebp, esp
+    pushad
+    mov eax, [ebp + 8]
+    mov [KeyTicksLeft], eax
+    mov [BiosSavedEsp], esp
+    jmp CODE16_DESC:.Protected16
+BITS 16
+.Protected16:
+    mov ax, DATA16_DESC
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov eax, cr0
+    and eax, 0xFFFFFFFE
+    mov cr0, eax
+    jmp 0:.Real
+.Real:
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    lidt [Idt16]
+    in al, 0x21
+    mov [KeyPicMask], al
+    and al, 0xFC               ; IRQ 0 (the clock) and 1 (the keyboard)
+    out 0x21, al
+    sti
+    mov ax, [0x046C]
+    mov [KeyLastTick], ax
+.Look:
+    mov ah, 0x01               ; a key waiting? (ZF clear if so)
+    int 0x16
+    jnz .Key
+    cmp dword [KeyTicksLeft], 0
+    je .Timeout
+    mov ax, [0x046C]
+    cmp ax, [KeyLastTick]
+    je .Idle
+    mov [KeyLastTick], ax
+    cmp dword [KeyTicksLeft], 0xFFFFFFFF
+    je .Idle
+    dec dword [KeyTicksLeft]
+    jz .Timeout
+.Idle:
+    hlt
+    jmp .Look
+.Key:
+    xor ah, ah                 ; take it
+    int 0x16
+    movzx eax, ax
+    mov [KeyResult], eax
+    jmp .Up
+.Timeout:
+    mov dword [KeyResult], 0xFFFFFFFF
+.Up:
+    cli
+    mov al, [KeyPicMask]
+    out 0x21, al
+    mov eax, cr0
+    or eax, 1
+    mov cr0, eax
+    jmp CODE_DESC:.Protected32
+BITS 32
+.Protected32:
+    mov ax, DATA_DESC
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov esp, [BiosSavedEsp]
+    popad
+    mov eax, [KeyResult]
+    pop ebp
+    ret
+
+align 4
+KeyTicksLeft: dd 0
+KeyResult: dd 0
+KeyLastTick: dw 0
+KeyPicMask: db 0
+
 align 4
 BiosDap:
     db 16, 0

@@ -68,7 +68,7 @@ typedef struct {
  * so a global's address IS its physical address - exactly what the
  * protocol wants. longmode.asm reads g_bootInfo's address into RDI. */
 TaajBootInfo_t            g_bootInfo;
-extern char               g_commandLine[];  /* fat.c */
+extern char               g_commandLine[];  /* fat.c; load_kernel puts it together */
 static TaajMemoryRegion_t MemoryRegions[MEMORY_REGIONS_MAX];
 static const char         LoaderName[] = "TheTaaJBoot";
 

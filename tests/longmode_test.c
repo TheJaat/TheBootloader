@@ -15,7 +15,7 @@
  * the disk through the BIOS, so it is not linked here; nothing in these
  * tests reads the line, and empty it is what a disk with no boot.state
  * gives. */
-char g_commandLine[16];
+char g_commandLine[136];
 
 /* ---- the CPU's walk --------------------------------------------------- */
 

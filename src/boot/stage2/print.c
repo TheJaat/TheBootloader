@@ -82,6 +82,10 @@ void boot_print(unsigned char *str) {
             // Move to the next line and reset column
             row++;
             column = 0;
+        } else if (*str == '\b') {
+            // Back one column, for the boot menu's editing (K133): it
+            // says "\b \b" to take a key back.
+            if (column > 0) column--;
         } else {
             // Print character at current position
             boot_print_char_at(*str, row, column);

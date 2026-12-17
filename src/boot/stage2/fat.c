@@ -28,6 +28,7 @@
 #include <stdint.h>
 #include <print.h>
 #include <mem.h>
+#include <boot/bootmenu.h>
 #include <vfs.h>
 #include <boot/abstate.h>
 
@@ -44,9 +45,11 @@ unsigned char inb(unsigned short port);
 /* Sectors per BIOS call: 32 KiB, as bios_disk.c's (K131). */
 #define READ_MAX 64
 
-/* The kernel's command line: "slot=a" or "slot=b" (longmode.c gives it
- * to the kernel), or empty. */
-char g_commandLine[16];
+/* The kernel's command line (longmode.c gives it to the kernel): the
+ * boot menu's entry's (K133), then "slot=a" or "slot=b" on an installed
+ * disk whose default kernel boots - put together by load_kernel (vfs.c,
+ * BootMenuCommandLine); empty with neither. */
+char g_commandLine[BOOTMENU_LINE];
 
 /* A line on the screen and on the first serial port: the boot tests
  * read the serial port, as for the UEFI loader's lines. */
@@ -355,10 +358,11 @@ static int fat_write_start(vfs_node_t *node, const void *data, unsigned int size
     return bios_write(lba, 1) == 0 ? 0 : -1;
 }
 
-/* Which kernel boots, by \kernel\boot.state (K132): its path, and
- * "slot=..." in g_commandLine. With no boot.state, kernel A and no
- * command line, as the UEFI loader does. */
-const char *fat_choose_kernel(void)
+/* Which kernel boots, by \kernel\boot.state (K132): its path, and its
+ * slot's letter in `*slot` for the command line's "slot=" (load_kernel
+ * puts it after the menu's line, K133). With no boot.state, kernel A and
+ * no slot (0), as the UEFI loader does. */
+const char *fat_choose_kernel(char *slot_out)
 {
     static const char *const A = "kernel/kernel.elf", *const B = "kernel/kernel-b.elf";
     vfs_node_t *file = fat_open("kernel/boot.state");
@@ -397,10 +401,7 @@ const char *fat_choose_kernel(void)
         AbFormat(&next, text);
         if (fat_write_start(file, text, sizeof text)) say("  cannot write boot.state\n");
     }
-    const char word[] = "slot=?";
-    for (int n = 0; n < 6; n++) g_commandLine[n] = word[n];
-    g_commandLine[5] = slot;
-    g_commandLine[6] = 0;
+    *slot_out = slot;
     return slot == 'b' ? B : A;
 }
 

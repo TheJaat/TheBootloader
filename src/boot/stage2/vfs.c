@@ -2,6 +2,7 @@
 #include <ISO9660FS.h>
 #include <print.h>
 #include <constants.h>
+#include <boot/bootmenu.h>
 #include <stdint.h>
 
 vfs_operations_t vfs_ops;
@@ -29,7 +30,11 @@ int fat_mount(void);
 vfs_node_t *fat_open(const char *path);
 int fat_read(vfs_node_t *node, void *buffer, unsigned int size, unsigned int offset);
 void fat_list(const char *path);
-const char *fat_choose_kernel(void);
+const char *fat_choose_kernel(char *slot);
+/* The boot menu (menu.c, K133). */
+int menu_choose(int installed, char *path, unsigned int path_size, char *line, unsigned int line_size);
+void boot_say(const char *text);
+extern char g_commandLine[];
 static int g_installed;
 
 void init_vfs() {
@@ -77,12 +82,25 @@ int kernel_read(void *dest, unsigned int size, unsigned int offset)
 
 int load_kernel(const char* kernel_name)
 {
-    /* On an installed disk, kernel A or B, as boot.state says (K132). */
-    if (g_installed) kernel_name = fat_choose_kernel();
+    /* The boot menu first, if the volume has \kernel\menu.cfg (K133):
+     * a kernel by its file name, or the default, and a command line.
+     * Then, for the default on an installed disk, kernel A or B as
+     * boot.state says (K132) - a kernel chosen by its file name is not
+     * an A/B try, as in the UEFI loader. */
+    static char menu_path[96], menu_line[128];
+    int menu = menu_choose(g_installed, menu_path, sizeof menu_path, menu_line, sizeof menu_line);
+    char slot = 0;
+    if (menu && menu_path[0]) kernel_name = menu_path;
+    else if (g_installed) kernel_name = fat_choose_kernel(&slot);
+    BootMenuCommandLine(menu ? menu_line : "", slot, g_commandLine, BOOTMENU_LINE);
     vfs_node_t *file = vfs_ops.open(kernel_name);
     if (!file)
     {
-        boot_print("Failed to open KERNEL/KERNEL.ELF\n");
+        /* Said on the serial port too: the menu's test chooses an entry
+         * whose kernel is not there, and waits for this. */
+        boot_say("  cannot open ");
+        boot_say(kernel_name);
+        boot_say("\n");
         return 0;
     }
     // Store the kernel size in global variable which would be access in stage2.asm
