@@ -115,4 +115,73 @@ void lineedit_tests(void)
         }
     }
     CHECK(Kept, "a cursor outside its field");
+
+    /* menu-edit-2: the readline keys and Escape. */
+    char Line[24];
+    set_bytes(Line, 0x55, sizeof Line);
+    copy_bytes(Line, "aslr=off  quiet x", 18);
+    LineBegin(&L, Line, sizeof Line);
+    CHECK(L.Saved == 0, "begun with a copy kept");
+    CHECK(!LineRevert(&L) && same(&L, "aslr=off  quiet x"), "Escape with nothing kept changed the line");
+
+    /* Ctrl+W: the spaces before the cursor, then the word - a word ends
+     * at spaces only, so "aslr=off" goes whole. */
+    CHECK(LineKillWord(&L) && same(&L, "aslr=off  quiet ") && L.Cursor == 16, "Ctrl+W at the end");
+    CHECK(LineKillWord(&L) && same(&L, "aslr=off  ") && L.Cursor == 10, "Ctrl+W over a space");
+    CHECK(LineKillWord(&L) && same(&L, "") && L.Cursor == 0, "Ctrl+W over two spaces and a=b");
+    CHECK(!LineKillWord(&L), "Ctrl+W at the start took something");
+    CHECK(Line[0] == 0, "Ctrl+W lost the zero");
+
+    /* Ctrl+W in the middle: the rest of the line kept, moved down. */
+    copy_bytes(Line, "one two three", 14);
+    LineBegin(&L, Line, sizeof Line);
+    L.Cursor = 7;   /* after "two" */
+    CHECK(LineKillWord(&L) && same(&L, "one  three") && L.Cursor == 4, "Ctrl+W in the middle");
+    L.Cursor = 2;   /* inside "one": only what is before the cursor */
+    CHECK(LineKillWord(&L) && same(&L, "e  three") && L.Cursor == 0, "Ctrl+W inside a word");
+
+    /* Ctrl+U: everything before the cursor; Ctrl+K: from it on. */
+    copy_bytes(Line, "abc def", 8);
+    LineBegin(&L, Line, sizeof Line);
+    L.Cursor = 4;
+    CHECK(LineKillStart(&L) && same(&L, "def") && L.Cursor == 0, "Ctrl+U in the middle");
+    CHECK(!LineKillStart(&L) && same(&L, "def"), "Ctrl+U at the start took something");
+    copy_bytes(Line, "abc def", 8);
+    LineBegin(&L, Line, sizeof Line);
+    L.Cursor = 3;
+    CHECK(LineKillEnd(&L) && same(&L, "abc") && L.Cursor == 3, "Ctrl+K in the middle");
+    CHECK(!LineKillEnd(&L) && same(&L, "abc"), "Ctrl+K at the end took something");
+    L.Cursor = 0;
+    CHECK(LineKillEnd(&L) && same(&L, "") && L.Cursor == 0, "Ctrl+K at the start");
+    LineEnd(&L);
+    CHECK(LineKillStart(&L) == 0, "Ctrl+U on an empty line");
+
+    /* Escape: the line as LineSave kept it, cursor at the end, window
+     * back at the start - after edits that made it longer and shorter. */
+    char Saved[sizeof Line];
+    set_bytes(Saved, 0x55, sizeof Saved);
+    copy_bytes(Line, "selftest=quick", 15);
+    LineBegin(&L, Line, sizeof Line);
+    LineSave(&L, Saved);
+    CHECK(L.Saved == Saved && Saved[14] == 0, "the copy not kept, zero-ended");
+    CHECK(!LineRevert(&L), "Escape with nothing changed asked for a redraw");
+    LineHome(&L);
+    CHECK(LineRevert(&L) && L.Cursor == 14 && same(&L, "selftest=quick"), "Escape after a move: the cursor not back at the end");
+    LineKillWord(&L);
+    typed(&L, "aslr=off recovery x");
+    LineWindow(&L, 5);
+    CHECK(L.Start > 0, "the window did not move for a long line");
+    CHECK(LineRevert(&L) && same(&L, "selftest=quick") && L.Cursor == 14 && L.Start == 0, "Escape after a longer line");
+    LineHome(&L);
+    LineKillEnd(&L);
+    CHECK(LineRevert(&L) && same(&L, "selftest=quick") && L.Cursor == 14, "Escape after an emptied line");
+    /* The text equal but for its last byte: not taken as the same. */
+    LineBackspace(&L);
+    typed(&L, "K");
+    CHECK(LineRevert(&L) && same(&L, "selftest=quick"), "Escape missed a changed last byte");
+    LineBackspace(&L);
+    CHECK(LineRevert(&L) && same(&L, "selftest=quick"), "Escape missed a shorter line");
+    typed(&L, "!");
+    CHECK(LineRevert(&L) && same(&L, "selftest=quick"), "Escape missed a longer line");
+    CHECK(Line[14] == 0, "Escape lost the zero");
 }
