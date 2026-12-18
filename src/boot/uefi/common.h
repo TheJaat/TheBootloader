@@ -209,4 +209,28 @@ static int VolumeIdOfImage(uint8_t Id[16])
     return BootDiskVolumeIdOfDisk(DiskStart, DiskStart + 512, ReadVolumeDisk, 0, Id);
 }
 
+/* The firmware's random numbers (boot-rng-1, EFI_RNG_PROTOCOL): Length
+ * bytes into Out, from the firmware's default algorithm. 1 if it gave
+ * them all; 0 - Out then zeroed - with no protocol (older firmware, a
+ * machine with no source: OVMF without a virtio-rng device on a CPU
+ * with no RDRAND) or if it failed. Called before ExitBootServices. */
+static int FirmwareRandom(uint8_t *Out, UINTN Length)
+{
+    EFI_GUID Guid = EFI_RNG_PROTOCOL_GUID;
+    EFI_RNG_PROTOCOL *Rng;
+    if (!EFI_ERROR(BS->LocateProtocol(&Guid, NULL, (void **)&Rng)) && Rng
+        && !EFI_ERROR(Rng->GetRNG(Rng, NULL, Length, Out)))
+        return 1;
+    memset(Out, 0, Length);
+    return 0;
+}
+
+/* Zeroes Length bytes at At so that the compiler cannot leave the
+ * writes out (a seed copied onward, then forgotten here). */
+static void Forget(void *At, UINTN Length)
+{
+    volatile uint8_t *Byte = (volatile uint8_t *)At;
+    while (Length--) *Byte++ = 0;
+}
+
 #endif /* __UEFI_COMMON_H__ */

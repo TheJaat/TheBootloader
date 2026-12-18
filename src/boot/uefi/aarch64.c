@@ -364,6 +364,34 @@ static uint32_t PutBootVolume(uint8_t *New, uint32_t NameOffset)
     return 12 + BootVolumeSize;
 }
 
+/* The firmware's random bytes (boot-rng-1, EFI_RNG_PROTOCOL): put in
+ * /chosen as "taaj,rng-seed", 32 bytes, for the kernel's generator -
+ * QEMU's cortex-a72 has no RNDR, so without them an AArch64 boot was
+ * seeded by timings alone. Taken before ExitBootServices; zeroed here
+ * once written into the tree, which the kernel zeroes in turn once it
+ * has read them. A tree that already has the firmware's own "rng-seed"
+ * (QEMU's, when it starts a kernel directly) keeps it: the kernel takes
+ * both. With none, nothing is put. */
+static uint8_t RngSeedProperty[32];
+static uint32_t RngSeedSize;
+
+static void MakeRngSeedProperty(void)
+{
+    RngSeedSize = FirmwareRandom(RngSeedProperty, sizeof RngSeedProperty) ? sizeof RngSeedProperty : 0;
+    Print(RngSeedSize ? L"  random bytes from the firmware: yes\r\n"
+                      : L"  random bytes from the firmware: none (no EFI_RNG_PROTOCOL)\r\n");
+}
+
+static uint32_t PutRngSeed(uint8_t *New, uint32_t NameOffset)
+{
+    if (!RngSeedSize) return 0;
+    PutBe32(New, FDT_PROP);
+    PutBe32(New + 4, RngSeedSize);
+    PutBe32(New + 8, NameOffset);
+    memcpy(New + 12, RngSeedProperty, RngSeedSize); /* 32: no padding */
+    return 12 + RngSeedSize;
+}
+
 static uint32_t PutBootDisk(uint8_t *New, uint32_t NameOffset)
 {
     if (!BootDiskSize) return 0;
@@ -422,6 +450,7 @@ static uint32_t CopyStructure(uint8_t *New, const uint8_t *Old, uint32_t Size, c
                 At += PutRuntime(New + At, NameOffset + 9 + 18);
                 At += PutBootDisk(New + At, NameOffset + 9 + 18 + 17);
                 At += PutBootVolume(New + At, NameOffset + 9 + 18 + 17 + 15);
+                At += PutRngSeed(New + At, NameOffset + 9 + 18 + 17 + 15 + 17);
             }
             continue;
         }
@@ -446,6 +475,7 @@ static uint32_t CopyStructure(uint8_t *New, const uint8_t *Old, uint32_t Size, c
                 At += PutRuntime(New + At, NameOffset + 9 + 18);
                 At += PutBootDisk(New + At, NameOffset + 9 + 18 + 17);
                 At += PutBootVolume(New + At, NameOffset + 9 + 18 + 17 + 15);
+                At += PutRngSeed(New + At, NameOffset + 9 + 18 + 17 + 15 + 17);
                 PutBe32(New + At, FDT_END_NODE);
                 At += 4;
                 HaveChosen = 1;
@@ -494,7 +524,7 @@ static uint32_t WriteDeviceTree(uint8_t *New, const uint8_t *Old, const Range *R
      * is a multiple of 8), then the strings. */
     PutBe32(New + FDT_RESERVED_OFFSET, FDT_HEADER_SIZE);
     PutBe32(New + FDT_STRUCT_OFFSET, At);
-    uint32_t Copied = (Line[0] || CrashRecordSize || RuntimeSize || BootDiskSize || BootVolumeSize) ? CopyStructure(New + At, Old + Struct, StructSize, Line, StringsSize, Old + Strings, StringsSize) : 0;
+    uint32_t Copied = (Line[0] || CrashRecordSize || RuntimeSize || BootDiskSize || BootVolumeSize || RngSeedSize) ? CopyStructure(New + At, Old + Struct, StructSize, Line, StringsSize, Old + Strings, StringsSize) : 0;
     if (Copied == 0) {
         memcpy(New + At, Old + Struct, StructSize);
         Copied = StructSize;
@@ -504,7 +534,7 @@ static uint32_t WriteDeviceTree(uint8_t *New, const uint8_t *Old, const Range *R
     PutBe32(New + FDT_STRINGS_OFFSET, At);
     memcpy(New + At, Old + Strings, StringsSize);
     At += StringsSize;
-    if (Line[0] || CrashRecordSize || RuntimeSize || BootDiskSize || BootVolumeSize) {
+    if (Line[0] || CrashRecordSize || RuntimeSize || BootDiskSize || BootVolumeSize || RngSeedSize) {
         /* The properties' names, after the old strings (unused if the
          * structure could not be walked, and was copied as it was). */
         memcpy(New + At, "bootargs", 9);
@@ -522,6 +552,9 @@ static uint32_t WriteDeviceTree(uint8_t *New, const uint8_t *Old, const Range *R
         memcpy(New + At, "taaj,boot-volume", 17);
         At += 17;
         StringsSize += 17;
+        memcpy(New + At, "taaj,rng-seed", 14);
+        At += 14;
+        StringsSize += 14;
     }
     PutBe32(New + FDT_STRINGS_SIZE, StringsSize);
     PutBe32(New + FDT_TOTAL_SIZE, At);
@@ -702,13 +735,16 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     UINTN NewTreeCapacity = TreeSize + RangeCapacity * 16 + 16 + 256 + 12 + CRASH_RECORD_MAX + 4 + 18
                           + 12 + sizeof RuntimeProperty + 17
                           + 12 + ((BOOT_DISK_PROPERTY + 3) & ~3U) + 15
-                          + 12 + sizeof BootVolumeProperty + 17;
+                          + 12 + sizeof BootVolumeProperty + 17
+                          + 12 + sizeof RngSeedProperty + 14;
     /* The runtime services (K224), for the kernel's SetVariable: the
      * table's address does not change at ExitBootServices. */
     RuntimeTable = (uint64_t)(uintptr_t)ST->RuntimeServices;
     /* The boot disk (K78), while the firmware can still be asked. */
     MakeBootDiskProperty();
     MakeBootVolumeProperty();
+    /* The firmware's random bytes (boot-rng-1), likewise. */
+    MakeRngSeedProperty();
     UINTN NewTreePages = (NewTreeCapacity + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE;
     EFI_PHYSICAL_ADDRESS NewTree = 0;
     Status = BS->AllocatePages(AllocateAnyPages, EfiLoaderData, NewTreePages, &NewTree);
@@ -761,6 +797,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     Count = KeepOutRanges(EfiMap, MapSize, DescriptorSize, Ranges);
     MakeRuntimeProperty(EfiMap, MapSize, DescriptorSize);
     uint32_t NewTreeSize = WriteDeviceTree((uint8_t *)(uintptr_t)NewTree, Tree, Ranges, Count, CommandLine);
+    /* In the tree now; the loader's copy is not needed. */
+    Forget(RngSeedProperty, sizeof RngSeedProperty);
 
     /* 6. */
     CleanCaches(Kernel, Kernel + KernelSize);

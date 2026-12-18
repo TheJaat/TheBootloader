@@ -157,7 +157,17 @@ typedef struct _TaajBootInfo {
     uint32_t BootVolumeIdLength;/* 200  16, or 0: none                   */
     uint8_t  BootVolumeId[16];  /* 204                                   */
     uint32_t BootVolumePadding; /* 220  0                                */
-} TaajBootInfo_t;                               /* 224 bytes */
+
+    /* Added with TheTaaJ boot-rng-1; a kernel reads them only when Size
+     * says they are there. Random bytes from the firmware
+     * (EFI_RNG_PROTOCOL) for the kernel's generator, in a buffer of the
+     * loader's own, not in this structure: the kernel copies them, then
+     * zeroes that buffer, so they are nowhere once in its key. 0 and 0:
+     * none (BIOS, or firmware with no random source). */
+    uint64_t RngSeed;           /* 224  physical; 0 = none               */
+    uint32_t RngSeedLength;     /* 232  bytes there: 32, or 0            */
+    uint32_t RngSeedPadding;    /* 236  0                                */
+} TaajBootInfo_t;                               /* 240 bytes */
 
 #define TAAJ_BOOT_DISK_NONE     0
 #define TAAJ_BOOT_DISK_MBR      1   /* MBR disk signature, bytes 440-443 */
@@ -166,9 +176,9 @@ typedef struct _TaajBootInfo {
 /* The same promise the Rust side makes, checked here too: if a field
  * is ever added in the middle, both sides fail to compile. The Rust
  * mirror is the first 136 bytes; `smbios()`, `crash_record()`,
- * `runtime_services()`, `boot_disk()` and `boot_volume()` read the
- * fields after them. */
-typedef char TaajBootInfoSizeCheck[(sizeof(TaajBootInfo_t) == 224) ? 1 : -1];
+ * `runtime_services()`, `boot_disk()`, `boot_volume()` and
+ * `rng_seed()` read the fields after them. */
+typedef char TaajBootInfoSizeCheck[(sizeof(TaajBootInfo_t) == 240) ? 1 : -1];
 typedef char TaajFramebufferSizeCheck[(sizeof(TaajFramebuffer_t) == 32) ? 1 : -1];
 typedef char TaajMemoryRegionSizeCheck[(sizeof(TaajMemoryRegion_t) == 24) ? 1 : -1];
 

@@ -81,10 +81,31 @@ static uint64_t g_Relocated;
 static uint64_t g_Slide;
 
 
+/* The firmware's random bytes (boot-rng-1, EFI_RNG_PROTOCOL), taken
+ * once before the kernel is placed: two words for its place, mixed into
+ * Entropy(), and 32 bytes for the kernel's own generator, handed on in
+ * the boot info (RngSeed) - apart, so that the place, which a program
+ * may come to guess from the kernel's addresses, tells nothing of the
+ * generator's seed. Zeroed here once handed on (Forget). */
+static uint64_t g_PlaceSeed[2];
+static unsigned g_PlaceSeedUsed;
+static int g_HavePlaceSeed;
+static uint8_t g_KernelSeed[32];
+static int g_HaveKernelSeed;
+
+static void TakeFirmwareRandom(void)
+{
+    g_HavePlaceSeed = FirmwareRandom((uint8_t *)g_PlaceSeed, sizeof g_PlaceSeed);
+    g_HaveKernelSeed = FirmwareRandom(g_KernelSeed, sizeof g_KernelSeed);
+    Print(g_HaveKernelSeed ? L"  random bytes from the firmware: yes\r\n"
+                           : L"  random bytes from the firmware: none (no EFI_RNG_PROTOCOL)\r\n");
+}
+
 /* A random number for the kernel's place: RDRAND where the CPU has it
- * (CPUID 1, ECX bit 30), the time-stamp counter mixed in always. Not a
- * secret anyone could not guess with patience - a place that differs
- * from boot to boot, which is what K135's "random" asks. */
+ * (CPUID 1, ECX bit 30), the time-stamp counter mixed in always, and the
+ * firmware's random words when it gave some (boot-rng-1). Not a secret
+ * anyone could not guess with patience - a place that differs from boot
+ * to boot, which is what K135's "random" asks. */
 static uint64_t Entropy(void)
 {
     uint32_t Low, High, A = 1, B, C = 0, D;
@@ -99,6 +120,7 @@ static uint64_t Entropy(void)
             if (Ok) { X ^= R; break; }
         }
     }
+    if (g_HavePlaceSeed) X ^= g_PlaceSeed[g_PlaceSeedUsed++ % 2];
     /* splitmix64's finish: every bit of X moves every bit of the answer. */
     X += 0x9E3779B97F4A7C15ULL;
     X = (X ^ (X >> 30)) * 0xBF58476D1CE4E5B9ULL;
@@ -717,6 +739,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     uint32_t CrashSize = CrashTake();
     if (LineHas(CommandLine, "crashrec=plant")) CrashPlant();
 
+    /* The firmware's random bytes (boot-rng-1): before the kernel is
+     * placed, which uses them. */
+    TakeFirmwareRandom();
+
     /* The handoff block: boot info, loader name and both memory maps, in
      * one allocation below 4 GiB (the kernel reads it through the
      * identity map). Sized from the current map, plus room for the
@@ -731,8 +757,9 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     const UINTN NameBytes = 64;
     const UINTN LineBytes = sizeof Entries[0].CommandLine;
     const UINTN CrashBytes = (CRASH_RECORD_MAX + 7) & ~(UINTN)7;  /* the regions after it stay 8-byte aligned */
+    const UINTN SeedBytes = sizeof g_KernelSeed;  /* 32: the regions after it stay 8-byte aligned */
     const UINTN RuntimeBytes = RUNTIME_REGIONS_MAX * sizeof(TaajMemoryRegion_t);
-    UINTN HandoffBytes = InfoBytes + NameBytes + LineBytes + CrashBytes + RuntimeBytes + RegionCapacity * sizeof(TaajMemoryRegion_t) + MapCapacity;
+    UINTN HandoffBytes = InfoBytes + NameBytes + LineBytes + CrashBytes + SeedBytes + RuntimeBytes + RegionCapacity * sizeof(TaajMemoryRegion_t) + MapCapacity;
     UINTN HandoffPages = (HandoffBytes + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE;
     EFI_PHYSICAL_ADDRESS Handoff = FOUR_GIB - 1;
     Status = BS->AllocatePages(AllocateMaxAddress, EfiLoaderData, HandoffPages, &Handoff);
@@ -743,7 +770,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     char *Name = (char *)(uintptr_t)(Handoff + InfoBytes);
     char *Line = (char *)(uintptr_t)(Handoff + InfoBytes + NameBytes);
     uint8_t *Crash = (uint8_t *)(uintptr_t)(Handoff + InfoBytes + NameBytes + LineBytes);
-    TaajMemoryRegion_t *Runtime = (TaajMemoryRegion_t *)(uintptr_t)(Handoff + InfoBytes + NameBytes + LineBytes + CrashBytes);
+    uint8_t *Seed = (uint8_t *)(uintptr_t)(Handoff + InfoBytes + NameBytes + LineBytes + CrashBytes);
+    TaajMemoryRegion_t *Runtime = (TaajMemoryRegion_t *)(uintptr_t)(Handoff + InfoBytes + NameBytes + LineBytes + CrashBytes + SeedBytes);
     TaajMemoryRegion_t *Regions = Runtime + RUNTIME_REGIONS_MAX;
     uint8_t *EfiMap = (uint8_t *)(Regions + RegionCapacity);
 
@@ -752,6 +780,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                         !LineHas(CommandLine, "noslide"));
     if (EFI_ERROR(Status)) FAIL(L"cannot load the kernel", Status);
     BS->FreePool(File);
+    /* The place is chosen: its words are not needed again. */
+    Forget(g_PlaceSeed, sizeof g_PlaceSeed);
 
     /* 3: everything else the kernel wants to know. */
     Info->Magic      = TAAJ_BOOT_MAGIC;
@@ -776,6 +806,14 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
         Info->CommandLine = (uint64_t)(uintptr_t)Line;
     }
     FindBootDisk(Info);
+    /* The firmware's random bytes for the kernel's generator (boot-rng-1):
+     * in the handoff block, which the kernel zeroes once it has them. */
+    if (g_HaveKernelSeed) {
+        memcpy(Seed, g_KernelSeed, sizeof g_KernelSeed);
+        Info->RngSeed       = (uint64_t)(uintptr_t)Seed;
+        Info->RngSeedLength = sizeof g_KernelSeed;
+    }
+    Forget(g_KernelSeed, sizeof g_KernelSeed);
 
     /* 4: page tables, sized to cover all of RAM. */
     MapSize = MapCapacity;
