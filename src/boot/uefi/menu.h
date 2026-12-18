@@ -20,12 +20,17 @@
  * boot.state.
  *
  * "e" at the menu edits an entry's command line before it boots (K133):
- * the entry's number, then the line - typed keys added, Backspace takes
- * the last off, Enter boots it. Nothing is saved: the next boot has the
- * file's line again. */
+ * the entry's number, then the line - with a cursor (menu-edit-1):
+ * typed keys go in at it, Backspace and Delete take the character before
+ * and under it, Left/Right/Home/End (and Ctrl+A/Ctrl+E) move it; Ctrl+U
+ * deletes to the start, Ctrl+K to the end, Ctrl+W the word before the
+ * cursor, Escape gives back the line as it was (menu-edit-2); Enter
+ * boots it. Nothing is saved: the next boot has the file's line again. */
 
 #ifndef TAAJ_MENU_H
 #define TAAJ_MENU_H
+
+#include "lineedit.h"
 
 #define MENU_PATH    L"\\kernel\\menu.cfg"
 #define MENU_ENTRIES 9
@@ -122,30 +127,111 @@ static EFI_INPUT_KEY MenuKey(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *In)
     return Key;
 }
 
-/* Edits an entry's command line (K133): keys typed are added to it,
- * Backspace takes the last off, Enter ends. */
+/* The edited line's field on the screen (menu-edit-1): after the
+ * prompt, to the next-to-last column of an 80-column console - mode 0,
+ * which every UEFI console has. The last column is left alone: writing
+ * there wraps the cursor to the next line on some consoles. */
+#define MENU_PROMPT      L"  command line: "
+#define MENU_PROMPT_SIZE 16
+#define MENU_FIELD       (80 - MENU_PROMPT_SIZE - 1)
+
+/* EFI's scan codes for the keys that move the cursor (UEFI 2.10, table
+ * 12.3: EFI_INPUT_KEY.ScanCode when UnicodeChar is 0). */
+#define SCAN_RIGHT  0x03
+#define SCAN_LEFT   0x04
+#define SCAN_HOME   0x05
+#define SCAN_END    0x06
+#define SCAN_DELETE 0x08
+#define SCAN_ESC    0x17
+
+/* Ctrl+letter (menu-edit-2). EFI_INPUT_KEY has no shift state, and the
+ * spec's supported control characters (12.3, Simple Text Input) are
+ * only NUL, BS, TAB, LF and CR; but EDK2's keyboard drivers (PS/2 KeyboardDxe, USB
+ * UsbKbDxe) hand Ctrl+a..z to ReadKeyStroke as UnicodeChar 0x01..0x1A,
+ * and its serial TerminalDxe passes the terminal's own byte, which is
+ * the same. So Ctrl+U is 0x15 there, Ctrl+W 0x17 - not to be mistaken
+ * for SCAN_ESC, which is a ScanCode with UnicodeChar 0. A firmware that
+ * drops Ctrl combinations just leaves these keys doing nothing; Home,
+ * End and Escape still work. */
+#define CTRL_A 0x01
+#define CTRL_E 0x05
+#define CTRL_K 0x0B
+#define CTRL_U 0x15
+#define CTRL_W 0x17
+/* ESC as a character: what a terminal sends; EDK2's TerminalDxe turns
+ * it into SCAN_ESC after a pause, other firmware may not. */
+#define CHAR_ESC 0x1B
+
+/* The keys, shown above the line when editing begins (menu-edit-2):
+ * 79 columns at most - the last column left alone, as for MENU_FIELD.
+ * Left/Right/Home/End, Backspace and Delete do what they say. */
+#define MENU_EDIT_HELP L"  Enter boots, Esc undoes all, Ctrl+A/E home/end, Ctrl+U/K/W del start/end/word"
+
+/* Draws the line through its window, then puts the console's cursor on
+ * the editor's: back from the field's end with backspaces, which UEFI's
+ * OutputString takes as "one column left", erasing nothing - so no
+ * SetCursorPosition (and no QueryMode) is needed, and a serial console
+ * sees plain \r and \b. */
+static void MenuDrawLine(LineEdit *L)
+{
+    LineWindow(L, MENU_FIELD);
+    CHAR16 Wide[MENU_FIELD + 1];
+    uint32_t Shown = LineShown(L, MENU_FIELD), N = 0;
+    for (; N < Shown; N++) Wide[N] = (CHAR16)(unsigned char)L->Text[L->Start + N];
+    for (; N < MENU_FIELD; N++) Wide[N] = L' ';
+    Wide[N] = 0;
+    Print(L"\r" MENU_PROMPT);
+    Print(Wide);
+    CHAR16 Back[MENU_FIELD + 1];
+    uint32_t Steps = MENU_FIELD - (L->Cursor - L->Start);
+    for (N = 0; N < Steps; N++) Back[N] = L'\b';
+    Back[N] = 0;
+    Print(Back);
+}
+
+/* Edits an entry's command line (K133; a cursor since menu-edit-1):
+ * printable keys go in at the cursor, Backspace takes the character
+ * before it and Delete the one under it, Left/Right/Home/End move it,
+ * Enter ends; since menu-edit-2 Ctrl+A/E move it too, Ctrl+U/K/W
+ * delete to the start, to the end and the word before it, and Escape
+ * gives back the line as it was. lineedit.h does the editing; this
+ * reads keys and draws. */
 static void MenuEdit(EFI_SIMPLE_TEXT_INPUT_PROTOCOL *In, MenuEntry *E)
 {
-    UINTN N = 0;
-    while (E->CommandLine[N]) N++;
-    Print(L"  command line: ");
-    PrintAscii(E->CommandLine);
+    LineEdit L;
+    char Saved[sizeof E->CommandLine];
+    LineBegin(&L, E->CommandLine, sizeof E->CommandLine);
+    LineSave(&L, Saved);
+    Print(MENU_EDIT_HELP L"\r\n");
+    /* The cursor seen where it is (EnableCursor is in efi.h untyped, as
+     * the loader used none of it before): a console that cannot show
+     * one answers Unsupported, and the line is still right. */
+    EFI_STATUS (EFIAPI *EnableCursor)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *, uint8_t) =
+        (EFI_STATUS (EFIAPI *)(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *, uint8_t))ST->ConOut->EnableCursor;
+    if (EnableCursor) EnableCursor(ST->ConOut, 1);
+    MenuDrawLine(&L);
     for (;;) {
         EFI_INPUT_KEY Key = MenuKey(In);
         CHAR16 C = Key.UnicodeChar;
         if (C == L'\r' || C == L'\n') break;
-        if (C == 8) {
-            if (N > 0) {
-                E->CommandLine[--N] = 0;
-                Print(L"\b \b");
-            }
-        } else if (C >= 0x20 && C < 0x7F && N + 1 < sizeof E->CommandLine) {
-            E->CommandLine[N++] = (char)C;
-            E->CommandLine[N] = 0;
-            CHAR16 Echo[] = { C, 0 };
-            Print(Echo);
-        }
+        int Changed = 1;
+        if (C == 8) Changed = LineBackspace(&L);
+        else if (C >= 0x20 && C < 0x7F) Changed = LineInsert(&L, (char)C);
+        else if (C == 0 && Key.ScanCode == SCAN_LEFT) LineLeft(&L);
+        else if (C == 0 && Key.ScanCode == SCAN_RIGHT) LineRight(&L);
+        else if (C == 0 && Key.ScanCode == SCAN_HOME) LineHome(&L);
+        else if (C == 0 && Key.ScanCode == SCAN_END) LineEnd(&L);
+        else if (C == 0 && Key.ScanCode == SCAN_DELETE) Changed = LineDelete(&L);
+        else if ((C == 0 && Key.ScanCode == SCAN_ESC) || C == CHAR_ESC) Changed = LineRevert(&L);
+        else if (C == CTRL_A) LineHome(&L);
+        else if (C == CTRL_E) LineEnd(&L);
+        else if (C == CTRL_U) Changed = LineKillStart(&L);
+        else if (C == CTRL_K) Changed = LineKillEnd(&L);
+        else if (C == CTRL_W) Changed = LineKillWord(&L);
+        else Changed = 0;
+        if (Changed) MenuDrawLine(&L);
     }
+    if (EnableCursor) EnableCursor(ST->ConOut, 0);
     Print(L"\r\n");
 }
 
