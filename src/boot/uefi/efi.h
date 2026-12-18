@@ -341,6 +341,20 @@ typedef struct {
     uint8_t *Edid;
 } EFI_EDID_PROTOCOL;
 
+/* The firmware's random numbers (boot-rng-1): EFI_RNG_PROTOCOL, UEFI
+ * 2.4 and later. OVMF and AAVMF offer it when the machine has a source -
+ * a virtio-rng device, or RDRAND on x86 (OVMF's RngDxe) - and real PCs'
+ * firmware mostly from the TPM or the CPU. Only GetRNG with the
+ * firmware's own default algorithm (a NULL GUID) is used. */
+#define EFI_RNG_PROTOCOL_GUID \
+    { 0x3152BCA5, 0xEADE, 0x433D, { 0x86, 0x2E, 0xC0, 0x1C, 0xDC, 0x29, 0x1F, 0x44 } }
+
+typedef struct _EFI_RNG_PROTOCOL EFI_RNG_PROTOCOL;
+struct _EFI_RNG_PROTOCOL {
+    EFI_STATUS (EFIAPI *GetInfo)(EFI_RNG_PROTOCOL *This, UINTN *AlgorithmListSize, EFI_GUID *AlgorithmList);
+    EFI_STATUS (EFIAPI *GetRNG)(EFI_RNG_PROTOCOL *This, EFI_GUID *Algorithm, UINTN ValueLength, uint8_t *Value);
+};
+
 /* ACPI's root pointer is one of the configuration tables. 2.0 (with a
  * 64-bit XSDT) is preferred; 1.0 is the fallback on very old firmware. */
 #define EFI_ACPI_20_TABLE_GUID \

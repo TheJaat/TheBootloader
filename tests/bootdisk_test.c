@@ -278,7 +278,10 @@ void bootdisk_tests(void)
     CHECK(__builtin_offsetof(TaajBootInfo_t, BootDiskId) == 184, "BootDiskId at 184");
     CHECK(__builtin_offsetof(TaajBootInfo_t, BootVolumeIdLength) == 200, "BootVolumeIdLength at 200");
     CHECK(__builtin_offsetof(TaajBootInfo_t, BootVolumeId) == 204, "BootVolumeId at 204");
-    CHECK(sizeof(TaajBootInfo_t) == 224, "TaajBootInfo_t is 224 bytes");
+    /* boot-rng-1: the firmware's random bytes, after them. */
+    CHECK(__builtin_offsetof(TaajBootInfo_t, RngSeed) == 224, "RngSeed at 224");
+    CHECK(__builtin_offsetof(TaajBootInfo_t, RngSeedLength) == 232, "RngSeedLength at 232");
+    CHECK(sizeof(TaajBootInfo_t) == 240, "TaajBootInfo_t is 240 bytes");
 
     /* The whole disk's device path (UEFI, usb-volid-1): a PCI node, a
      * USB node, the hard-drive node, a file node, the end - cut before
