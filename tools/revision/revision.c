@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#include <errno.h>
 
 // Prints usage format of this program
 static void ShowSyntax(void)
@@ -153,6 +154,25 @@ int main(int argc, char *argv[])
 		ShowSyntax();
 		return 1;
 	}
+    // A reproducible build (TheTaaJ repro-1): SOURCE_DATE_EPOCH, the
+    // commit's time in seconds since 1970, set by TheTaaJ's Makefile,
+    // is the date and time written (in UTC), and "build" does not count
+    // up - the counter is the committed one. Otherwise two builds of
+    // the same commit gave two stage2.bin, their date, time and count
+    // printed at boot.
+    const char *epoch = getenv("SOURCE_DATE_EPOCH");
+    int reproducible = 0;
+    if (epoch && *epoch) {
+        char *end;
+        errno = 0;
+        long long seconds = strtoll(epoch, &end, 10);
+        if (errno || *end || seconds < 0) {
+            printf("SOURCE_DATE_EPOCH is not a number of seconds: %s\n", epoch);
+            return 1;
+        }
+        DateTime = (time_t)seconds;
+        reproducible = 1;
+    }
 
 	// Create the output file
 	printf("opening existing file for parsing...\n");
@@ -182,7 +202,7 @@ SkipParse:
     }
 
     // Increase revision?
-    if (!strcmp(argv[1], "build")) {
+    if (!strcmp(argv[1], "build") && !reproducible) {
         revision++;
     }
 
@@ -204,8 +224,12 @@ SkipParse:
 	fprintf(out, "#define _REVISION_H_\n\n");
 
 	// Print out time and date
-	DateTime = time(NULL);
-	DateTimeInfo = localtime(&DateTime);
+	if (!reproducible) {
+		DateTime = time(NULL);
+		DateTimeInfo = localtime(&DateTime);
+	} else {
+		DateTimeInfo = gmtime(&DateTime);
+	}
 	strftime(&buffer[0], 64, "%d %B %Y", DateTimeInfo);
 	fprintf(out, "#define BUILD_DATE \"%s\"\n", &buffer[0]);
 	strftime(&buffer[0], 64, "%H:%M:%S", DateTimeInfo);

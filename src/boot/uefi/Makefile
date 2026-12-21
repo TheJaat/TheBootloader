@@ -17,16 +17,25 @@ TARGET    = $(OUT_DIR)/BOOTX64.EFI
 CC   = clang
 LINK = lld-link
 
+# TheTaaJ repro-1: clang stamps each COFF object with the time it was
+# compiled (for incremental linking, which this loader does not use);
+# without it the objects are the same bytes from build to build, as
+# the loaders are (lld-link's -Brepro, below).
+REPRO_CFLAGS = -mno-incremental-linker-compatible
+
 CFLAGS = -target x86_64-unknown-windows \
          -std=c11 -O2 -Wall -Wextra -Werror \
          -ffreestanding -fno-stack-protector -fno-stack-check \
-         -mno-red-zone -fshort-wchar \
+         -mno-red-zone -fshort-wchar $(REPRO_CFLAGS) \
          -I$(ROOT_DIR)/headers/boot
 
 # efi_application: the subsystem the firmware checks for. No default
 # libraries: there is no C library under UEFI - main.c brings its own
 # memcpy/memset.
-LDFLAGS = -subsystem:efi_application -entry:efi_main -nodefaultlib -dll:no
+# -Brepro (TheTaaJ repro-1): the PE header's time stamp is a hash of
+# the output, not the time of the link - the same sources give the same
+# loader, byte for byte (two builds differed in those 4 bytes only).
+LDFLAGS = -subsystem:efi_application -entry:efi_main -nodefaultlib -dll:no -Brepro
 
 SOURCES = main.c
 OBJECTS = $(SOURCES:%.c=$(OUT_DIR)/%.obj)
@@ -49,7 +58,7 @@ A64_TARGET = $(OUT_DIR)/BOOTAA64.EFI
 A64_CFLAGS = -target aarch64-unknown-windows \
              -std=c11 -O2 -Wall -Wextra -Werror \
              -ffreestanding -fno-stack-protector -fno-stack-check \
-             -mgeneral-regs-only -fshort-wchar
+             -mgeneral-regs-only -fshort-wchar $(REPRO_CFLAGS)
 
 .PHONY: all aarch64 clean
 
