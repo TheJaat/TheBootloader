@@ -49,10 +49,11 @@ $(STAGE2_DIR)/%.o: $(SRC_DIR)/%.asm | $(STAGE2_DIR)
 $(STAGE2_DIR)/%.elf: $(SRC_DIR)/%.c | $(STAGE2_DIR)
 	@echo "$(BLUE)Compiling $< to $@...$(RESET)"
 	$(CC) $(GCC_FLAGS) -MMD -MP -I $(ROOT_DIR)/$(BOOT_STAGE2_C_INCLUDE) -I $(ROOT_DIR)/$(BOOT_STAGE2_C_STD_INCLUDE) -I $(ROOT_DIR)/$(HEADERS) -c $< -o $@
-	@# revision.h out: every build bumps it (increase-build), and
-	@# print.c and stage2.bin would be built again each time.
-	@# The path only, not its line: the line before may end in "\".
-	@sed -i -e 's| [^ ]*revision\.h||' -e '/^[^ ]*revision\.h:/d' $(@:.elf=.d)
+	@# revision.h stays in: since TheTaaJ's repro-1 a build given
+	@# SOURCE_DATE_EPOCH writes it the same for one commit, and the
+	@# revision tool leaves the file alone when unchanged (selfbuild-7).
+	@# Left out, as it was, a stage2.bin made at one commit kept that
+	@# commit's build time after the next commit's build.
 
 # Rule to link all object files into the final binary
 $(BIN): $(OBJ)

@@ -193,14 +193,6 @@ SkipParse:
 	}
 
 
-	// Truncate the file
-	printf("truncating file...\n");
-	out = fopen("headers/revision.h", "w");
-	if (out == NULL) {
-		printf("%s was an invalid output file\n", argv[2]);
-		return 1;
-    }
-
     // Increase revision?
     if (!strcmp(argv[1], "build") && !reproducible) {
         revision++;
@@ -216,12 +208,21 @@ SkipParse:
         major++;
     }
 
-	// Print out header
+	// The file's text, written only if it differs from what is there
+	// (TheTaaJ selfbuild-7): with SOURCE_DATE_EPOCH the text is the same
+	// for every build of one commit, and a file rewritten unchanged
+	// would look new to make. So stage 2's print.c, which prints it, can
+	// depend on revision.h again (src/boot/stage2/Makefile) - it did not,
+	// and a stage2.bin built at one commit kept that commit's time after
+	// the next, unlike a fresh build of the same commit.
+	char text[1024], old[1024];
+	int length = 0;
 	printf("generating bootloader revision file...\n");
-	fprintf(out, "/* Automatically generated revision file, do not change contents.\n");
-	fprintf(out, " * Provides a time, date and description of the current build. */\n");
-	fprintf(out, "#ifndef _REVISION_H_\n");
-	fprintf(out, "#define _REVISION_H_\n\n");
+	length += snprintf(text + length, sizeof text - length,
+	    "/* Automatically generated revision file, do not change contents.\n"
+	    " * Provides a time, date and description of the current build. */\n"
+	    "#ifndef _REVISION_H_\n"
+	    "#define _REVISION_H_\n\n");
 
 	// Print out time and date
 	if (!reproducible) {
@@ -231,18 +232,40 @@ SkipParse:
 		DateTimeInfo = gmtime(&DateTime);
 	}
 	strftime(&buffer[0], 64, "%d %B %Y", DateTimeInfo);
-	fprintf(out, "#define BUILD_DATE \"%s\"\n", &buffer[0]);
+	length += snprintf(text + length, sizeof text - length, "#define BUILD_DATE \"%s\"\n", &buffer[0]);
 	strftime(&buffer[0], 64, "%H:%M:%S", DateTimeInfo);
-	fprintf(out, "#define BUILD_TIME \"%s\"\n\n", &buffer[0]);
-	fprintf(out, "#define BUILD_SYSTEM \"%s\"\n", argv[2]);
+	length += snprintf(text + length, sizeof text - length, "#define BUILD_TIME \"%s\"\n\n", &buffer[0]);
+	length += snprintf(text + length, sizeof text - length, "#define BUILD_SYSTEM \"%s\"\n", argv[2]);
 
 	// Print out revision
-	fprintf(out, "#define REVISION_MAJOR %i\n", major);
-	fprintf(out, "#define REVISION_MINOR %i\n", minor);
-	fprintf(out, "#define REVISION_BUILD %i\n\n", revision);
+	length += snprintf(text + length, sizeof text - length,
+	    "#define REVISION_MAJOR %i\n#define REVISION_MINOR %i\n#define REVISION_BUILD %i\n\n", major, minor, revision);
 
 	// End
-	fprintf(out, "#endif //!_REVISION_H_\n");
+	length += snprintf(text + length, sizeof text - length, "#endif //!_REVISION_H_\n");
+	if (length >= (int)sizeof text) {
+		printf("the revision file's text is too long\n");
+		return 1;
+	}
+
+	out = fopen("headers/revision.h", "r");
+	if (out) {
+		size_t have = fread(old, 1, sizeof old, out);
+		fclose(out);
+		if (have == (size_t)length && memcmp(old, text, have) == 0) {
+			printf("headers/revision.h is unchanged\n");
+			return 0;
+		}
+	}
+	out = fopen("headers/revision.h", "w");
+	if (out == NULL) {
+		printf("headers/revision.h cannot be written\n");
+		return 1;
+	}
+	if (fwrite(text, 1, length, out) != (size_t)length) {
+		fclose(out);
+		return 1;
+	}
 
 	// Close and cleanup
 	printf("cleaning up...\n");
