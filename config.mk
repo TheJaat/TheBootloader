@@ -32,7 +32,12 @@ LDFLAGS = -m elf_i386
 ARCH = 32
 
 # GCC
-GCC_FLAGS = $(BOOT_CC_FLAGS) -m32 -fno-pie -ffreestanding -nostdlib
+# -fno-ident: no .comment naming the compiler in stage2's objects. Not
+# in stage2.bin either way (a binary has only the loaded sections), but
+# the objects are compared too when TheTaaJ builds its own loader
+# (TheTaaJ selfbuild-3), and TheTaaJ's clang says "TheTaaJ clang
+# version 23.1.5" where the host's says "clang version 23.1.5".
+GCC_FLAGS = $(BOOT_CC_FLAGS) -m32 -fno-pie -ffreestanding -nostdlib -fno-ident
 
 ## Header includes
 # Common
