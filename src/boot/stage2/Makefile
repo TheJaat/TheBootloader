@@ -41,12 +41,21 @@ $(STAGE2_DIR):
 # (TheTaaJ journal entry 148).
 
 # Rule to assemble .asm files to .o
-$(STAGE2_DIR)/%.o: $(SRC_DIR)/%.asm | $(STAGE2_DIR) 
+# Each object depends on this Makefile and config.mk too (TheTaaJ
+# m4-all-1): a change to how objects are made must make them again, and
+# write their .d files again. selfbuild-7 put revision.h back in the .d
+# files and selfbuild-3 added -fno-ident to GCC_FLAGS, but a tree with
+# objects from before kept their old .d files (revision.h missing), so
+# neither change ever reached it: stage2.bin printed its first build's
+# time (self-build-plan-test: stage2.bin and the ISO apart).
+STAGE2_RULES = Makefile $(ROOT_DIR)/config.mk
+
+$(STAGE2_DIR)/%.o: $(SRC_DIR)/%.asm $(STAGE2_RULES) | $(STAGE2_DIR)
 	@echo "$(GREEN)Assembling $< to $@...$(RESET)"
 	$(ASM) $(STAGE2_ASFLAGS) -MD $(@:.o=.d) -MP -I $(ROOT_DIR)/$(BOOT_COMMON_INCLUDE) -I $(ROOT_DIR)/$(BOOT_STAGE2_ASM_INCLUDE) $< -o $@
 
 # Rule to compile .c files to .o
-$(STAGE2_DIR)/%.elf: $(SRC_DIR)/%.c | $(STAGE2_DIR)
+$(STAGE2_DIR)/%.elf: $(SRC_DIR)/%.c $(STAGE2_RULES) | $(STAGE2_DIR)
 	@echo "$(BLUE)Compiling $< to $@...$(RESET)"
 	$(CC) $(GCC_FLAGS) -MMD -MP -I $(ROOT_DIR)/$(BOOT_STAGE2_C_INCLUDE) -I $(ROOT_DIR)/$(BOOT_STAGE2_C_STD_INCLUDE) -I $(ROOT_DIR)/$(HEADERS) -c $< -o $@
 	@# revision.h stays in: since TheTaaJ's repro-1 a build given
@@ -55,10 +64,16 @@ $(STAGE2_DIR)/%.elf: $(SRC_DIR)/%.c | $(STAGE2_DIR)
 	@# Left out, as it was, a stage2.bin made at one commit kept that
 	@# commit's build time after the next commit's build.
 
-# Rule to link all object files into the final binary
-$(BIN): $(OBJ)
+# Rule to link all object files into the final binary. It depends on
+# stage2.ld and this Makefile too (TheTaaJ m4-all-1): a change to how
+# stage 2 is linked must link it again. TheTaaJ's selfbuild-3 changed
+# stage2.ld's gap fill, and a tree that had linked stage2.bin before kept
+# the old one - one byte apart from a fresh build's, at the gap
+# (self-build-plan-test: stage2.bin and the ISO differed). $(OBJ), not
+# $^: only the objects are linked.
+$(BIN): $(OBJ) stage2.ld Makefile
 	@echo "$(MAGENTA)Linking $@...$(RESET)"
-	ld -m elf_i386 -T stage2.ld --oformat binary -o $@ $^
+	ld -m elf_i386 -T stage2.ld --oformat binary -o $@ $(OBJ)
 
 -include $(patsubst %.o,%.d,$(filter %.o,$(OBJ))) $(patsubst %.elf,%.d,$(filter %.elf,$(OBJ)))
 
