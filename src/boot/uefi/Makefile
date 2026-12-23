@@ -21,7 +21,11 @@ LINK = lld-link
 # compiled (for incremental linking, which this loader does not use);
 # without it the objects are the same bytes from build to build, as
 # the loaders are (lld-link's -Brepro, below).
-REPRO_CFLAGS = -mno-incremental-linker-compatible
+# -fno-ident (TheTaaJ m4-all-1): no compiler's name in the objects, as
+# stage2's GCC_FLAGS since selfbuild-3 - TheTaaJ's clang says "TheTaaJ
+# clang version", 8 bytes more than the host's, and loaders-build-test
+# found every object 8 bytes apart once they were made again.
+REPRO_CFLAGS = -mno-incremental-linker-compatible -fno-ident
 
 CFLAGS = -target x86_64-unknown-windows \
          -std=c11 -O2 -Wall -Wextra -Werror \
@@ -68,31 +72,37 @@ aarch64: $(A64_TARGET)
 
 A64_CRYPTO_OBJECTS = $(OUT_DIR)/aarch64-monocypher.obj $(OUT_DIR)/aarch64-monocypher-ed25519.obj
 
-$(OUT_DIR)/aarch64.obj: aarch64.c efi.h common.h verify.h menu.h lineedit.h crashvar.h crashrec.h runtime.h $(KEY_HEADER_DIR)/kernel-key.h $(ROOT_DIR)/headers/boot/taajboot.h $(ROOT_DIR)/headers/boot/bootdisk.h
+# Each object depends on this Makefile and config.mk too (TheTaaJ
+# m4-all-1, as stage2's): repro-1's -mno-incremental-linker-compatible
+# never reached monocypher's two objects in a tree built before it,
+# and they kept their build's time at offset 4 (loaders-build-test).
+UEFI_RULES = Makefile $(ROOT_DIR)/config.mk
+
+$(OUT_DIR)/aarch64.obj: aarch64.c efi.h common.h verify.h menu.h lineedit.h crashvar.h crashrec.h runtime.h $(KEY_HEADER_DIR)/kernel-key.h $(ROOT_DIR)/headers/boot/taajboot.h $(ROOT_DIR)/headers/boot/bootdisk.h $(UEFI_RULES)
 	@mkdir -p $(OUT_DIR)
 	$(CC) $(A64_CFLAGS) -I$(ROOT_DIR)/headers/boot -I$(MONOCYPHER) -I$(MONOCYPHER)/optional -I$(KEY_HEADER_DIR) -c $< -o $@
 
-$(OUT_DIR)/aarch64-monocypher.obj: $(MONOCYPHER)/monocypher.c $(MONOCYPHER)/monocypher.h
+$(OUT_DIR)/aarch64-monocypher.obj: $(MONOCYPHER)/monocypher.c $(MONOCYPHER)/monocypher.h $(UEFI_RULES)
 	@mkdir -p $(OUT_DIR)
 	$(CC) $(A64_CFLAGS) -Wno-error -I$(MONOCYPHER) -c $< -o $@
 
-$(OUT_DIR)/aarch64-monocypher-ed25519.obj: $(MONOCYPHER)/optional/monocypher-ed25519.c $(MONOCYPHER)/optional/monocypher-ed25519.h
+$(OUT_DIR)/aarch64-monocypher-ed25519.obj: $(MONOCYPHER)/optional/monocypher-ed25519.c $(MONOCYPHER)/optional/monocypher-ed25519.h $(UEFI_RULES)
 	@mkdir -p $(OUT_DIR)
 	$(CC) $(A64_CFLAGS) -Wno-error -I$(MONOCYPHER) -I$(MONOCYPHER)/optional -c $< -o $@
 
 $(A64_TARGET): $(OUT_DIR)/aarch64.obj $(A64_CRYPTO_OBJECTS)
 	$(LINK) $(LDFLAGS) -out:$@ $(OUT_DIR)/aarch64.obj $(A64_CRYPTO_OBJECTS)
 
-$(OUT_DIR)/%.obj: %.c efi.h common.h elf64.h relocate.h verify.h menu.h lineedit.h la57.h crashvar.h crashrec.h runtime.h $(KEY_HEADER_DIR)/kernel-key.h $(ROOT_DIR)/headers/boot/taajboot.h $(ROOT_DIR)/headers/boot/bootdisk.h
+$(OUT_DIR)/%.obj: %.c efi.h common.h elf64.h relocate.h verify.h menu.h lineedit.h la57.h crashvar.h crashrec.h runtime.h $(KEY_HEADER_DIR)/kernel-key.h $(ROOT_DIR)/headers/boot/taajboot.h $(ROOT_DIR)/headers/boot/bootdisk.h $(UEFI_RULES)
 	@mkdir -p $(OUT_DIR)
 	$(CC) $(CFLAGS) -I$(MONOCYPHER) -I$(MONOCYPHER)/optional -I$(KEY_HEADER_DIR) -c $< -o $@
 
 # Monocypher as it is: its own warnings are its authors', not -Werror's.
-$(OUT_DIR)/monocypher.obj: $(MONOCYPHER)/monocypher.c $(MONOCYPHER)/monocypher.h
+$(OUT_DIR)/monocypher.obj: $(MONOCYPHER)/monocypher.c $(MONOCYPHER)/monocypher.h $(UEFI_RULES)
 	@mkdir -p $(OUT_DIR)
 	$(CC) $(CFLAGS) -Wno-error -I$(MONOCYPHER) -c $< -o $@
 
-$(OUT_DIR)/monocypher-ed25519.obj: $(MONOCYPHER)/optional/monocypher-ed25519.c $(MONOCYPHER)/optional/monocypher-ed25519.h
+$(OUT_DIR)/monocypher-ed25519.obj: $(MONOCYPHER)/optional/monocypher-ed25519.c $(MONOCYPHER)/optional/monocypher-ed25519.h $(UEFI_RULES)
 	@mkdir -p $(OUT_DIR)
 	$(CC) $(CFLAGS) -Wno-error -I$(MONOCYPHER) -I$(MONOCYPHER)/optional -c $< -o $@
 
