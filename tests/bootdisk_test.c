@@ -281,7 +281,9 @@ void bootdisk_tests(void)
     /* boot-rng-1: the firmware's random bytes, after them. */
     CHECK(__builtin_offsetof(TaajBootInfo_t, RngSeed) == 224, "RngSeed at 224");
     CHECK(__builtin_offsetof(TaajBootInfo_t, RngSeedLength) == 232, "RngSeedLength at 232");
-    CHECK(sizeof(TaajBootInfo_t) == 240, "TaajBootInfo_t is 240 bytes");
+    /* platform-dev-1: what the memory map is, after them. */
+    CHECK(__builtin_offsetof(TaajBootInfo_t, MemoryMapFlags) == 240, "MemoryMapFlags at 240");
+    CHECK(sizeof(TaajBootInfo_t) == 248, "TaajBootInfo_t is 248 bytes");
 
     /* The whole disk's device path (UEFI, usb-volid-1): a PCI node, a
      * USB node, the hard-drive node, a file node, the end - cut before

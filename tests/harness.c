@@ -361,6 +361,7 @@ int run(int argc, char **argv)
     bootmenu_tests();
     lineedit_tests();
     uefimenu_tests();
+    memkind_tests();
 
     out("stage2 host tests: ");
     out_dec((uint32_t)checks_run);

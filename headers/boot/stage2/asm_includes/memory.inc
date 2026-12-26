@@ -174,8 +174,12 @@ LoadMemoryMap:
 		je 		.SkipEntry	    ; Jump to SkipEntry if ecx is zero
 		cmp 	cl, 20			; Compare lower byte of ecx with 20
 		jbe 	.Acpi2			; Jump to Acpi2 if cl <= 20
-		test 	byte [es:di + 20], 1	; Test if ACPI attribute bit 0 is set
-		je 		.SkipEntry	; Jump to Skip Entry if ACPI attribute bit 0 is set
+		test 	byte [es:di + 20], 1	; ACPI 3.0's "enabled" bit
+		jne 	.Acpi2
+		; Clear: "ignore this entry". Kept as reserved (type 2), never
+		; dropped - a dropped entry would read as a hole, where nothing
+		; is, and a hole may be given as a device's (platform-dev-1).
+		mov 	dword [es:di + 16], 2
 
 	; ACPI 2.0 Entry
 	.Acpi2:
@@ -196,6 +200,15 @@ LoadMemoryMap:
 		; Increase entry count & move to next
 		inc 	ebp	        ; Increment ebp (entry count)
 		add 	edi, 0x20	; Move edi to the next memory map entry (each entry is 32 bytes)
+		; The buffer is one page: 128 entries of 32 bytes. Full, with
+		; more to come: no more are read, and MultiBoot.Flags' bit 31
+		; tells FillMemoryMap the map was cut (platform-dev-1).
+		cmp 	ebp, 128
+		jb 	.SkipEntry
+		test 	ebx, ebx
+		je 	.Done
+		or 	dword [BootHeader + MultiBoot.Flags], 0x80000000
+		jmp 	.Done
 
 	.SkipEntry:
 		; If ebx resets to 0, list is complete

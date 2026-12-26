@@ -64,6 +64,27 @@
  * the memory map, the entry page tables, the kernel image. Reclaimable
  * once the kernel no longer needs any of it. */
 #define TAAJ_MEMORY_LOADER      6
+/* Added with TheTaaJ platform-dev-1: kinds that were reserved before,
+ * each never RAM for the kernel and never a device's (a kernel that does
+ * not know them takes them as reserved, as the rule above says; one
+ * that does refuses them to anything that asks for "reserved" memory):
+ *   PERSISTENT     E820 7 and 12, EfiPersistentMemory: an NVDIMM's
+ *                  memory - data that outlives the boot
+ *   UNACCEPTED     EfiUnacceptedMemoryType: a confidential VM's memory
+ *                  not yet accepted
+ *   SOFT_RESERVED  E820 0xEFFFFFFF, UEFI memory with EFI_MEMORY_SP:
+ *                  memory set aside for a purpose (a GPU's, CXL's)
+ *   FIRMWARE       EfiReservedMemoryType: the firmware's own
+ * MemoryMapFlags (below) says a loader gives them. */
+#define TAAJ_MEMORY_PERSISTENT  7
+#define TAAJ_MEMORY_UNACCEPTED  8
+#define TAAJ_MEMORY_SOFT_RESERVED 9
+#define TAAJ_MEMORY_FIRMWARE    10
+
+/* MemoryMapFlags (platform-dev-1). */
+#define TAAJ_MAP_KINDS          1   /* kinds 7-10 are given, not folded into 2 */
+#define TAAJ_MAP_CUT            2   /* entries were left out: the map is short */
+#define TAAJ_MAP_RUNTIME_CUT    4   /* runtime regions were left out */
 
 /* The kinds of the runtime services' regions (K224): their code, their
  * data, and the devices they reach (a variable store's flash). */
@@ -167,7 +188,15 @@ typedef struct _TaajBootInfo {
     uint64_t RngSeed;           /* 224  physical; 0 = none               */
     uint32_t RngSeedLength;     /* 232  bytes there: 32, or 0            */
     uint32_t RngSeedPadding;    /* 236  0                                */
-} TaajBootInfo_t;                               /* 240 bytes */
+
+    /* Added with TheTaaJ platform-dev-1; a kernel reads them only when
+     * Size says they are there. What the memory map is: TAAJ_MAP_*. A
+     * kernel started by a loader without them cannot tell persistent,
+     * unaccepted or the firmware's memory from a device's reserved
+     * range, nor a cut map from a whole one. */
+    uint32_t MemoryMapFlags;    /* 240                                   */
+    uint32_t MemoryMapPadding;  /* 244  0                                */
+} TaajBootInfo_t;                               /* 248 bytes */
 
 #define TAAJ_BOOT_DISK_NONE     0
 #define TAAJ_BOOT_DISK_MBR      1   /* MBR disk signature, bytes 440-443 */
@@ -176,9 +205,9 @@ typedef struct _TaajBootInfo {
 /* The same promise the Rust side makes, checked here too: if a field
  * is ever added in the middle, both sides fail to compile. The Rust
  * mirror is the first 136 bytes; `smbios()`, `crash_record()`,
- * `runtime_services()`, `boot_disk()`, `boot_volume()` and
- * `rng_seed()` read the fields after them. */
-typedef char TaajBootInfoSizeCheck[(sizeof(TaajBootInfo_t) == 240) ? 1 : -1];
+ * `runtime_services()`, `boot_disk()`, `boot_volume()`,
+ * `rng_seed()` and `memory_map_flags()` read the fields after them. */
+typedef char TaajBootInfoSizeCheck[(sizeof(TaajBootInfo_t) == 248) ? 1 : -1];
 typedef char TaajFramebufferSizeCheck[(sizeof(TaajFramebuffer_t) == 32) ? 1 : -1];
 typedef char TaajMemoryRegionSizeCheck[(sizeof(TaajMemoryRegion_t) == 24) ? 1 : -1];
 
