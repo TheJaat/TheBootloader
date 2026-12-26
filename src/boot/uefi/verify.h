@@ -165,9 +165,41 @@ struct TAAJ_TCG2 {
 static void PutBig16(uint8_t *At, uint16_t V) { At[0] = (uint8_t)(V >> 8); At[1] = (uint8_t)V; }
 static void PutBig32(uint8_t *At, uint32_t V) { PutBig16(At, (uint16_t)(V >> 16)); PutBig16(At + 2, (uint16_t)V); }
 
+/* What PCR 9 is extended with, in the kernel's place, when the firmware
+ * would not measure the kernel (j102-kernel-1, second review): its
+ * SHA-256, without the NUL. A PCR 9 left at zero is what a start no
+ * loader measured has - every BIOS start, whatever kernel it runs - and
+ * keyd must never take a start whose kernel is unknown for one; this
+ * value is no kernel's measurement, and keyd (tpm2::UNMEASURED_TEXT, the
+ * same text) seals nothing to it either. */
+static const char UnmeasuredText[] = "TheTaaJ kernel not measured";
+
+/* An EFI_TCG2_EVENT for PCR 9, EV_IPL, its text `Text` (NUL included),
+ * built in `Event` (room for `Room` bytes): its size, or 0 if too long. */
+static uint32_t Pcr9Event(uint8_t *Event, uint32_t Room, const char *Text, uint32_t TextSize)
+{
+    /* Packed: its size, a header (its size 14, version 1, the PCR, the
+     * type), then the event's text - what the log says. */
+    uint32_t Size = 4 + 14 + TextSize;
+    if (Size > Room)
+        return 0;
+    uint32_t Words[] = { Size, 14 };
+    memcpy(Event, &Words[0], 4);
+    memcpy(Event + 4, &Words[1], 4);
+    uint16_t Version = 1;
+    memcpy(Event + 8, &Version, 2);
+    uint32_t Pcr = KERNEL_PCR, Type = EV_IPL;
+    memcpy(Event + 10, &Pcr, 4);
+    memcpy(Event + 14, &Type, 4);
+    memcpy(Event + 18, Text, TextSize);
+    return Size;
+}
+
 /* Measures the kernel (`File`, `Size` bytes) into PCR 9, then reads the
  * PCR back and says what it is. A failure is said, never fatal: the
- * measurement is for whoever later asks the TPM, not a check made here. */
+ * measurement is for whoever later asks the TPM, not a check made here -
+ * but PCR 9 is then extended with UnmeasuredText, so that it is not the
+ * zero of a start nothing measured. */
 static void MeasureKernel(const void *File, UINTN Size)
 {
     EFI_GUID Guid = EFI_TCG2_PROTOCOL_GUID;
@@ -177,24 +209,25 @@ static void MeasureKernel(const void *File, UINTN Size)
         return;
     }
 
-    /* EFI_TCG2_EVENT, packed: its size, a header (its size 14, version 1,
-     * the PCR, the type), then the event's text - what the log says. */
     static const char Text[] = "TheTaaJ kernel";
-    static uint8_t Event[4 + 14 + sizeof Text];
-    uint32_t Words[] = { sizeof Event, 14 };
-    memcpy(Event, &Words[0], 4);
-    memcpy(Event + 4, &Words[1], 4);
-    uint16_t Version = 1;
-    memcpy(Event + 8, &Version, 2);
-    uint32_t Pcr = KERNEL_PCR, Type = EV_IPL;
-    memcpy(Event + 10, &Pcr, 4);
-    memcpy(Event + 14, &Type, 4);
-    memcpy(Event + 18, Text, sizeof Text);
+    static uint8_t Event[4 + 14 + sizeof UnmeasuredText];
+    Pcr9Event(Event, sizeof Event, Text, sizeof Text);
     EFI_STATUS Status = Tcg2->HashLogExtendEvent(Tcg2, 0, (EFI_PHYSICAL_ADDRESS)(uintptr_t)File, Size, Event);
     if (EFI_ERROR(Status)) {
         Print(L"  the TPM did not measure the kernel (status ");
         PrintHex(Status);
         Print(L")\r\n");
+        /* The text measured instead, logged as itself. */
+        Pcr9Event(Event, sizeof Event, UnmeasuredText, sizeof UnmeasuredText);
+        Status = Tcg2->HashLogExtendEvent(Tcg2, 0, (EFI_PHYSICAL_ADDRESS)(uintptr_t)UnmeasuredText,
+                                          sizeof UnmeasuredText - 1, Event);
+        if (EFI_ERROR(Status)) {
+            Print(L"  nor the text that says so (status ");
+            PrintHex(Status);
+            Print(L"): PCR 9 may be zero - the system seals no key to it\r\n");
+        } else {
+            Print(L"  PCR 9 extended with \"TheTaaJ kernel not measured\": no kernel's measurement\r\n");
+        }
         return;
     }
 
