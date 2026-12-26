@@ -43,6 +43,7 @@ typedef uint64_t EFI_PHYSICAL_ADDRESS;
 #define EFI_UNSUPPORTED         (EFI_ERROR_BIT | 3)
 #define EFI_BUFFER_TOO_SMALL    (EFI_ERROR_BIT | 5)
 #define EFI_OUT_OF_RESOURCES    (EFI_ERROR_BIT | 9)
+#define EFI_VOLUME_FULL         (EFI_ERROR_BIT | 11)
 #define EFI_NOT_FOUND           (EFI_ERROR_BIT | 14)
 
 typedef struct {

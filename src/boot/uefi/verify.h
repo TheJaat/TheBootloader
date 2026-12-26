@@ -213,7 +213,14 @@ static void MeasureKernel(const void *File, UINTN Size)
     static uint8_t Event[4 + 14 + sizeof UnmeasuredText];
     Pcr9Event(Event, sizeof Event, Text, sizeof Text);
     EFI_STATUS Status = Tcg2->HashLogExtendEvent(Tcg2, 0, (EFI_PHYSICAL_ADDRESS)(uintptr_t)File, Size, Event);
-    if (EFI_ERROR(Status)) {
+    /* EFI_VOLUME_FULL: the event log is full, but the PCR was extended
+     * (the TCG EFI protocol's HashLogExtendEvent: the extend done, the
+     * event not logged) - the kernel is measured; the text
+     * extended on top would make PCR 9 no kernel's at all (TheTaaJ
+     * j102-kernel-1, third review). */
+    if (Status == EFI_VOLUME_FULL) {
+        Print(L"  the TPM's event log is full: the kernel is measured, not logged\r\n");
+    } else if (EFI_ERROR(Status)) {
         Print(L"  the TPM did not measure the kernel (status ");
         PrintHex(Status);
         Print(L")\r\n");
