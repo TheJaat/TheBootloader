@@ -615,11 +615,11 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     void *Menu;
     UINTN MenuSize;
     if (!EFI_ERROR(ReadFile(MENU_PATH, &Menu, &MenuSize))) {
-        int Timeout = 3;
-        int Count = MenuParse((const char *)Menu, MenuSize, Entries, &Timeout);
+        int Timeout = 3, Columns = 0;
+        int Count = MenuParse((const char *)Menu, MenuSize, Entries, &Timeout, &Columns);
         BS->FreePool(Menu);
         if (Count > 0) {
-            int Chosen = MenuChoose(Entries, Count, Timeout);
+            int Chosen = MenuChoose(Entries, Count, Timeout, Columns);
             const CHAR16 *Path = Entries[Chosen].Path;
             const CHAR16 *Word = L"default";
             UINTN N = 0;

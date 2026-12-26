@@ -1,10 +1,37 @@
 #include <print.h>
 #include <port_io.h>
 #include <revision.h>  // For build information
+#include <boot/textsize.h>
 
 
-#define SCREEN_WIDTH 80		    // Mode 3 Screen Width | Column
-#define SCREEN_HEIGHT 25	    // Mode 3 Screen Height | Row
+// The text screen's size: the BIOS's own counts in its data area -
+// columns at 0040:004A, rows less one at 0040:0084 - so a text mode not
+// 80 wide (the boot menu's `columns 40`, TheTaaJ K133, k133-k106-1) is
+// written and wrapped by its real width. Mode 3's 80 x 25 if the BIOS
+// says nothing sensible, and never more cells than the 32 KiB of text
+// memory holds (textsize.h, k133-k106-2). Read once, and again by
+// boot_screen_reset.
+static int screen_columns = 0;
+static int screen_rows = 0;
+
+static void screen_size(void) {
+    unsigned short columns = *(volatile unsigned short *)0x44A;
+    unsigned char rows = *(volatile unsigned char *)0x484;
+    TextSize(columns, rows, &screen_columns, &screen_rows);
+}
+
+static int screen_width(void) {
+    if (!screen_columns) screen_size();
+    return screen_columns;
+}
+
+static int screen_height(void) {
+    if (!screen_rows) screen_size();
+    return screen_rows;
+}
+
+#define SCREEN_WIDTH screen_width()
+#define SCREEN_HEIGHT screen_height()
 #define VIDEO_MEMORY 0xB8000	// Video Memory in VGA mode
 
 unsigned short *videoMem = (unsigned short*) VIDEO_MEMORY;
@@ -20,7 +47,7 @@ int column = 0;
  */
 void move_cursor() {
 	unsigned temp;
-	temp = column * SCREEN_WIDTH + row;
+	temp = row * SCREEN_WIDTH + column;
 	
 	/*
 	 * Write stuff out.
@@ -82,9 +109,13 @@ void boot_print(unsigned char *str) {
             // Move to the next line and reset column
             row++;
             column = 0;
+        } else if (*str == '\r') {
+            // Back to the row's start, for the boot menu's editor
+            // (lineedit.h's LineDraw redraws its line after "\r").
+            column = 0;
         } else if (*str == '\b') {
-            // Back one column, for the boot menu's editing (K133): it
-            // says "\b \b" to take a key back.
+            // Back one column, erasing nothing, for the boot menu's
+            // editor (K133): it puts the cursor back with these.
             if (column > 0) column--;
         } else {
             // Print character at current position
@@ -106,6 +137,23 @@ void boot_print(unsigned char *str) {
 
         str++;
     }
+    // The hardware cursor where the next character goes: the boot
+    // menu's editor shows its cursor so (k133-k106-1).
+    move_cursor();
+}
+
+// The screen's columns, for the boot menu (menu.c).
+unsigned int boot_screen_columns(void) {
+    return (unsigned int)SCREEN_WIDTH;
+}
+
+// After a mode set (menu.c's `columns`): the size read again, and the
+// writing from the top, as the BIOS cleared the screen.
+void boot_screen_reset(void) {
+    screen_size();
+    row = 0;
+    column = 0;
+    move_cursor();
 }
 
 

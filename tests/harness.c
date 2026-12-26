@@ -360,6 +360,7 @@ int run(int argc, char **argv)
     relocate_tests(real_kernel);
     bootmenu_tests();
     lineedit_tests();
+    uefimenu_tests();
 
     out("stage2 host tests: ");
     out_dec((uint32_t)checks_run);

@@ -17,6 +17,117 @@ static void typed(LineEdit *L, const char *Keys)
     while (*Keys) LineInsert(L, *Keys++);
 }
 
+/* What was said, joined (LineSayWrapped's and LineDraw's pieces). */
+static char Said[1024];
+static uint32_t SaidLength;
+static void say(void *Context, const char *Text)
+{
+    (void)Context;
+    while (*Text && SaidLength + 1 < sizeof Said) Said[SaidLength++] = *Text++;
+    Said[SaidLength] = 0;
+}
+
+static int said_is(const char *Want)
+{
+    uint32_t N = 0;
+    while (Want[N] && Want[N] == Said[N]) N++;
+    return Want[N] == 0 && Said[N] == 0;
+}
+
+/* k133-k106-1: LineKey, the keys both loaders hand over. */
+static void keys_tests(void)
+{
+    char Line[24];
+    char Saved[sizeof Line];
+    LineEdit L;
+    set_bytes(Line, 0x55, sizeof Line);
+    copy_bytes(Line, "recovery", 9);
+    LineBegin(&L, Line, sizeof Line);
+    LineSave(&L, Saved);
+    CHECK(LineKey(&L, '\r') == LINE_DONE && LineKey(&L, '\n') == LINE_DONE, "Enter not done");
+    CHECK(same(&L, "recovery"), "Enter changed the line");
+    CHECK(LineKey(&L, 'x') == 1 && same(&L, "recoveryx"), "a printable key not put in");
+    CHECK(LineKey(&L, 8) == 1 && same(&L, "recovery"), "Backspace");
+    CHECK(LineKey(&L, LINE_KEY_LEFT) == 1 && L.Cursor == 7, "Left");
+    CHECK(LineKey(&L, LINE_KEY_RIGHT) == 1 && L.Cursor == 8, "Right");
+    CHECK(LineKey(&L, LINE_KEY_HOME) == 1 && L.Cursor == 0, "Home");
+    CHECK(LineKey(&L, LINE_KEY_END) == 1 && L.Cursor == 8, "End");
+    CHECK(LineKey(&L, LINE_CTRL_A) == 1 && L.Cursor == 0, "Ctrl+A");
+    CHECK(LineKey(&L, LINE_KEY_DELETE) == 1 && same(&L, "ecovery"), "Delete");
+    CHECK(LineKey(&L, LINE_CTRL_E) == 1 && L.Cursor == 7, "Ctrl+E");
+    CHECK(LineKey(&L, LINE_KEY_DELETE) == 0, "Delete at the end said changed");
+    CHECK(LineKey(&L, LINE_KEY_ESC) == 1 && same(&L, "recovery"), "Escape (a scan code)");
+    LineKey(&L, 'y');
+    CHECK(LineKey(&L, LINE_CHAR_ESC) == 1 && same(&L, "recovery"), "Escape (a character)");
+    L.Cursor = 4;
+    CHECK(LineKey(&L, LINE_CTRL_K) == 1 && same(&L, "reco"), "Ctrl+K");
+    L.Cursor = 2;
+    CHECK(LineKey(&L, LINE_CTRL_U) == 1 && same(&L, "co") && L.Cursor == 0, "Ctrl+U");
+    LineKey(&L, LINE_CTRL_E);
+    LineKey(&L, ' ');
+    CHECK(LineKey(&L, LINE_CTRL_W) == 1 && same(&L, ""), "Ctrl+W");
+    /* Keys the editor has no use for: nothing, not even a redraw. */
+    CHECK(LineKey(&L, 0) == 0 && LineKey(&L, '\t') == 0 && LineKey(&L, 0x7F) == 0 && LineKey(&L, 0x80) == 0
+          && LineKey(&L, 0x1C) == 0 && LineKey(&L, 0x107) == 0 && same(&L, ""), "a key of no use did something");
+}
+
+/* k133-k106-1: the field, the wrapping, the drawing - by the width. */
+static void layout_tests(void)
+{
+    CHECK(LineFieldWidth(80) == 63, "the field on 80 columns not mode 0's 63");
+    CHECK(LineFieldWidth(40) == 23 && LineFieldWidth(132) == 115, "the field not to the next-to-last column");
+    CHECK(LineFieldWidth(16) == 2 && LineFieldWidth(0) == 2 && LineFieldWidth(20) == 3, "a field under 2 cells on a narrow console");
+
+    uint32_t Next;
+    CHECK(LineFit("short", 80, &Next) == 5 && Next == 5, "a line that fits not whole");
+    /* 10 columns: 9 cells; "aaaa bbbb cccc" breaks after "aaaa bbbb". */
+    CHECK(LineFit("aaaa bbbb cccc", 10, &Next) == 9 && Next == 10, "not broken at the last space that fits");
+    CHECK(LineFit("aaaa  bbbbbbb", 10, &Next) == 4 && Next == 6, "the spaces at a break shown or not skipped");
+    CHECK(LineFit("abcdefghijkl", 10, &Next) == 9 && Next == 9, "a word longer than the row not cut at it");
+    CHECK(LineFit("  abcdefghijkl", 10, &Next) == 9 && Next == 9, "broken inside the leading spaces");
+    CHECK(LineFit("abcdefghi", 10, &Next) == 9, "nine bytes on ten columns not one row");
+    CHECK(LineFit("abcdefghij", 10, &Next) == 9, "ten bytes on ten columns took the last column");
+    CHECK(LineFit("ab cd", 0, &Next) == 1 && Next == 1, "width 0 not taken as 2");
+
+    SaidLength = 0;
+    LineSayWrapped("aaaa bbbb cccc dddd", 10, 2, say, 0);
+    CHECK(said_is("aaaa bbbb\n  cccc\n  dddd\n"), "not wrapped with the rows after the first indented");
+    SaidLength = 0;
+    LineSayWrapped("one", 80, 5, say, 0);
+    CHECK(said_is("one\n"), "a line that fits changed");
+    SaidLength = 0;
+    LineSayWrapped("aaaa bbbb", 4, 5, say, 0);
+    CHECK(said_is("aaa\na\nbbb\nb\n"), "an indent wider than a tiny row kept");
+    /* Longer than one piece of 64: still whole. */
+    char Long[200];
+    for (int I = 0; I < 150; I++) Long[I] = 'a' + I % 26;
+    Long[150] = 0;
+    SaidLength = 0;
+    LineSayWrapped(Long, 200, 0, say, 0);
+    CHECK(SaidLength == 151 && Said[150] == '\n' && Said[64] == Long[64] && Said[149] == Long[149], "a line over 64 bytes not said whole");
+
+    /* LineDraw: "\r", the prompt, the field, the steps back. */
+    char Line[24];
+    LineEdit L;
+    copy_bytes(Line, "abcdef", 7);
+    LineBegin(&L, Line, sizeof Line);
+    SaidLength = 0;
+    LineDraw(&L, 4, say, 0);
+    CHECK(said_is("\r  command line: def \b"), "the end of a line wider than the field not drawn, the cursor not after it");
+    LineHome(&L);
+    SaidLength = 0;
+    LineDraw(&L, 4, say, 0);
+    CHECK(said_is("\r  command line: abcd\b\b\b\b"), "the cursor not drawn at the start");
+    L.Cursor = 2;
+    SaidLength = 0;
+    LineDraw(&L, 8, say, 0);
+    CHECK(said_is("\r  command line: abcdef  \b\b\b\b\b\b"), "the field not filled with spaces, or the cursor not at 2");
+    /* A field over 64 cells: whole, in pieces. */
+    SaidLength = 0;
+    LineDraw(&L, 115, say, 0);
+    CHECK(SaidLength == 16 + 1 + 115 + 113, "a field of 115 cells not drawn whole");
+}
+
 void lineedit_tests(void)
 {
     /* Every buffer filled with 0x55 first: a byte the editor forgets to
@@ -184,4 +295,7 @@ void lineedit_tests(void)
     typed(&L, "!");
     CHECK(LineRevert(&L) && same(&L, "selftest=quick"), "Escape missed a longer line");
     CHECK(Line[14] == 0, "Escape lost the zero");
+
+    keys_tests();
+    layout_tests();
 }

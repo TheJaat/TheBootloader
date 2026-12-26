@@ -27,7 +27,7 @@ UNDER_TEST = ISO9660FS mem elf bios_disk
 TEST_FLAGS = $(GCC_FLAGS) -Wall -Wno-pointer-sign -Wno-discarded-qualifiers -O1 -g
 
 OBJ = $(addprefix $(BUILD)/,$(addsuffix .o,$(UNDER_TEST))) \
-      $(BUILD)/harness.o $(BUILD)/iso_test.o $(BUILD)/elf_test.o $(BUILD)/longmode_test.o $(BUILD)/crashrec_test.o $(BUILD)/bootdisk_test.o $(BUILD)/relocate_test.o $(BUILD)/bootmenu_test.o $(BUILD)/lineedit_test.o
+      $(BUILD)/harness.o $(BUILD)/iso_test.o $(BUILD)/elf_test.o $(BUILD)/longmode_test.o $(BUILD)/crashrec_test.o $(BUILD)/bootdisk_test.o $(BUILD)/relocate_test.o $(BUILD)/bootmenu_test.o $(BUILD)/lineedit_test.o $(BUILD)/uefimenu_test.o
 PROGRAM = $(BUILD)/stage2-tests
 
 .PHONY: all run clean
@@ -39,8 +39,13 @@ $(BUILD):
 $(BUILD)/%.o: $(STAGE2)/%.c | $(BUILD)
 	$(CC) $(GCC_FLAGS) $(INCLUDES) -c $< -o $@
 
-$(BUILD)/%.o: %.c harness.h $(STAGE2)/longmode.c $(ROOT_DIR)/src/boot/uefi/crashrec.h $(ROOT_DIR)/src/boot/uefi/relocate.h $(ROOT_DIR)/src/boot/uefi/lineedit.h $(ROOT_DIR)/headers/boot/bootdisk.h $(ROOT_DIR)/headers/boot/bootmenu.h | $(BUILD)
+$(BUILD)/%.o: %.c harness.h $(STAGE2)/longmode.c $(ROOT_DIR)/src/boot/uefi/crashrec.h $(ROOT_DIR)/src/boot/uefi/relocate.h $(ROOT_DIR)/src/boot/uefi/lineedit.h $(ROOT_DIR)/headers/boot/bootdisk.h $(ROOT_DIR)/headers/boot/bootmenu.h $(ROOT_DIR)/headers/boot/textsize.h | $(BUILD)
 	$(CC) $(TEST_FLAGS) $(INCLUDES) -c $< -o $@
+
+# The UEFI menu (menu.h) on a console of the test's own (k133-k106-2):
+# L"" strings are CHAR16 there, as in the loaders' own -fshort-wchar.
+$(BUILD)/uefimenu_test.o: uefimenu_test.c harness.h $(ROOT_DIR)/src/boot/uefi/menu.h $(ROOT_DIR)/src/boot/uefi/efi.h $(ROOT_DIR)/src/boot/uefi/lineedit.h | $(BUILD)
+	$(CC) $(TEST_FLAGS) -fshort-wchar $(INCLUDES) -c $< -o $@
 
 # Linked far above stage 2's addresses (Linux's usual 0x08048000), so
 # that the low 16 MiB are free for the tests to map.

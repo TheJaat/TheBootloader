@@ -186,4 +186,171 @@ static uint32_t LineShown(const LineEdit *L, uint32_t Width)
     return Left < Width ? Left : Width;
 }
 
+/* ---- keys, shared by both loaders (k133-k106-1) ----------------------
+ *
+ * The UEFI loader's MenuEdit and the BIOS loader's BootMenuEdit
+ * (headers/boot/bootmenu.h) read their keys each in their firmware's
+ * way, then hand them here as one of: a character (printable ASCII, 8
+ * for Backspace, '\r' or '\n' for Enter, 0x1B for Escape, 0x01-0x1A
+ * for Ctrl+A..Z) or one of the LINE_KEY_* below for the keys that have
+ * no character - EFI's scan codes and the BIOS's are not the same, so
+ * each loader names them. So both editors have the same keys, and the
+ * host tests drive the code both run. */
+#define LINE_KEY_LEFT   0x101
+#define LINE_KEY_RIGHT  0x102
+#define LINE_KEY_HOME   0x103
+#define LINE_KEY_END    0x104
+#define LINE_KEY_DELETE 0x105
+#define LINE_KEY_ESC    0x106
+
+#define LINE_CTRL_A 0x01
+#define LINE_CTRL_E 0x05
+#define LINE_CTRL_K 0x0B
+#define LINE_CTRL_U 0x15
+#define LINE_CTRL_W 0x17
+#define LINE_CHAR_ESC 0x1B
+
+/* LineKey's answer for Enter: editing is done. */
+#define LINE_DONE (-1)
+
+/* What Key does to the line: LINE_DONE for Enter, 1 if the line or the
+ * cursor changed (the caller redraws), 0 if nothing did. */
+static int LineKey(LineEdit *L, int Key)
+{
+    switch (Key) {
+    case '\r':
+    case '\n':
+        return LINE_DONE;
+    case 8:              return LineBackspace(L);
+    case LINE_KEY_DELETE: return LineDelete(L);
+    case LINE_KEY_ESC:
+    case LINE_CHAR_ESC:  return LineRevert(L);
+    case LINE_CTRL_U:    return LineKillStart(L);
+    case LINE_CTRL_K:    return LineKillEnd(L);
+    case LINE_CTRL_W:    return LineKillWord(L);
+    case LINE_KEY_LEFT:  LineLeft(L); return 1;
+    case LINE_KEY_RIGHT: LineRight(L); return 1;
+    case LINE_KEY_HOME:
+    case LINE_CTRL_A:    LineHome(L); return 1;
+    case LINE_KEY_END:
+    case LINE_CTRL_E:    LineEnd(L); return 1;
+    }
+    if (Key >= 0x20 && Key < 0x7F) return LineInsert(L, (char)Key);
+    return 0;
+}
+
+/* The keys, said above the line when editing begins: 79 cells, so one
+ * row of an 80-column console; a narrower one gets it wrapped
+ * (LineFit). */
+#define LINE_EDIT_HELP "  Enter boots, Esc undoes all, Ctrl+A/E home/end, Ctrl+U/K/W del start/end/word"
+
+/* The prompt before the edited line, and its cells. */
+#define LINE_PROMPT      "  command line: "
+#define LINE_PROMPT_SIZE 16
+
+/* The edited line's field on a console Columns wide: after the prompt,
+ * to the next-to-last column - the last is left alone, as writing there
+ * wraps the cursor to the next row on some consoles (and the cursor's
+ * steps back are on one row). At least 2 (LineWindow's cursor and one
+ * byte), however narrow the console. */
+static uint32_t LineFieldWidth(uint32_t Columns)
+{
+    return Columns > LINE_PROMPT_SIZE + 3 ? Columns - LINE_PROMPT_SIZE - 1 : 2;
+}
+
+/* How many bytes of Text (no '\n' in it) go on a row of a console
+ * Width cells wide, so that a menu's lines wrap at their words on a
+ * console not 80 wide: all of it if it fits in Width - 1 cells (the
+ * last column left alone, as for the field); else up to its last space
+ * that fits, and a word longer than the row is cut. *Next is where the
+ * next row starts: the spaces at the break skipped. Width under 2 is
+ * taken as 2. */
+static uint32_t LineFit(const char *Text, uint32_t Width, uint32_t *Next)
+{
+    uint32_t Room = Width < 2 ? 1 : Width - 1;
+    uint32_t Length = 0;
+    while (Text[Length]) Length++;
+    uint32_t Take = Length;
+    if (Length > Room) {
+        /* A break after the leading spaces only: "  1. Name" is not
+         * broken before its number. */
+        uint32_t Lead = 0;
+        while (Text[Lead] == ' ') Lead++;
+        Take = Room;
+        while (Take > Lead && Text[Take] != ' ') Take--;
+        if (Take <= Lead) Take = Room;
+    }
+    uint32_t After = Take;
+    while (Text[After] == ' ') After++;
+    /* The spaces before the break are not shown either. */
+    while (Take > 0 && Text[Take - 1] == ' ') Take--;
+    if (Next) *Next = After;
+    return Take;
+}
+
+/* A line said wrapped at its words to Width (LineFit), each row after
+ * the first indented by Indent spaces (at most 16), each row ended with
+ * "\n": Say is given pieces of at most 64 bytes, zero-ended. */
+static void LineSayWrapped(const char *Text, uint32_t Width, uint32_t Indent,
+                           void (*Say)(void *Context, const char *Text), void *Context)
+{
+    char Piece[65];
+    if (Indent > 16) Indent = 16;
+    if (Width < Indent + 4) Indent = 0;
+    int First = 1;
+    do {
+        uint32_t Next, Pad = First ? 0 : Indent;
+        uint32_t Take = LineFit(Text, Width - Pad, &Next);
+        uint32_t N = 0;
+        for (; N < Pad; N++) Piece[N] = ' ';
+        for (uint32_t I = 0; I < Take; I++) {
+            if (N == 64) {
+                Piece[N] = 0;
+                Say(Context, Piece);
+                N = 0;
+            }
+            Piece[N++] = Text[I];
+        }
+        Piece[N] = 0;
+        Say(Context, Piece);
+        Say(Context, "\n");
+        Text += Next;
+        First = 0;
+    } while (*Text);
+}
+
+/* Draws the line through its window as the loaders' consoles take it:
+ * "\r", the prompt, the field (the line's visible bytes, then spaces to
+ * its width), then the cursor put back with backspaces - which both
+ * consoles take as "one column left", erasing nothing - so no cursor
+ * positioning is needed and a serial console sees plain \r and \b.
+ * Field is LineFieldWidth's. Say as for LineSayWrapped. */
+static void LineDraw(LineEdit *L, uint32_t Field,
+                     void (*Say)(void *Context, const char *Text), void *Context)
+{
+    char Piece[65];
+    LineWindow(L, Field);
+    Say(Context, "\r" LINE_PROMPT);
+    uint32_t Shown = LineShown(L, Field), N = 0;
+    for (uint32_t I = 0; I < Field; I++) {
+        if (N == 64) {
+            Piece[N] = 0;
+            Say(Context, Piece);
+            N = 0;
+        }
+        Piece[N++] = I < Shown ? L->Text[L->Start + I] : ' ';
+    }
+    uint32_t Steps = Field - (L->Cursor - L->Start);
+    for (uint32_t I = 0; I < Steps; I++) {
+        if (N == 64) {
+            Piece[N] = 0;
+            Say(Context, Piece);
+            N = 0;
+        }
+        Piece[N++] = '\b';
+    }
+    Piece[N] = 0;
+    Say(Context, Piece);
+}
+
 #endif

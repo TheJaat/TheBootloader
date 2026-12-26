@@ -465,6 +465,62 @@ BITS 32
     pop ebp
     ret
 
+;; bios_set_text_mode(mode): a VGA text mode through the BIOS (int 10h,
+;; AH 0) - 1 for 40 columns, 3 for 80 - for the boot menu's `columns`
+;; (menu.c, TheTaaJ K133, k133-k106-1). The BIOS's data area then says
+;; the new width (0040:004A), which print.c reads. In real mode as
+;; bios_transfer is; VesaFinish sets the kernel's own mode later anyway.
+global bios_set_text_mode
+bios_set_text_mode:
+    push ebp
+    mov ebp, esp
+    pushad
+    mov eax, [ebp + 8]
+    mov [TextModeWanted], al
+    mov [BiosSavedEsp], esp
+    jmp CODE16_DESC:.Protected16
+BITS 16
+.Protected16:
+    mov ax, DATA16_DESC
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov eax, cr0
+    and eax, 0xFFFFFFFE
+    mov cr0, eax
+    jmp 0:.Real
+.Real:
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    lidt [Idt16]
+    sti
+    xor ah, ah
+    mov al, [TextModeWanted]
+    int 0x10
+    cli
+    mov eax, cr0
+    or eax, 1
+    mov cr0, eax
+    jmp CODE_DESC:.Protected32
+BITS 32
+.Protected32:
+    mov ax, DATA_DESC
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov esp, [BiosSavedEsp]
+    popad
+    pop ebp
+    ret
+
+TextModeWanted: db 0
+
 align 4
 KeyTicksLeft: dd 0
 KeyResult: dd 0
