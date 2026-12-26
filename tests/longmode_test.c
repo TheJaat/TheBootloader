@@ -187,6 +187,13 @@ static void the_memory_map_is_handed_over(void)
     set_e820(MEMORY_REGIONS_MAX);
     FillMemoryMap(boot_header);
     CHECK(g_bootInfo.MemoryMapCount == MEMORY_REGIONS_MAX && (g_bootInfo.MemoryMapFlags & TAAJ_MAP_CUT) == 0, "exactly 64: all kept, not cut");
+    /* Stage 2's E820 loop filled its page and left entries out
+     * (memory.inc sets MultiBoot.Flags' bit 31): cut, though few kept. */
+    memsetb(&g_bootInfo, 0, sizeof g_bootInfo);
+    set_e820(3);
+    *(uint32_t *)(boot_header + MB_FLAGS) = MB_MEMMAP_CUT;
+    FillMemoryMap(boot_header);
+    CHECK(g_bootInfo.MemoryMapCount == 3 && (g_bootInfo.MemoryMapFlags & TAAJ_MAP_CUT), "stage 2's E820 loop cut short: the kernel told");
 }
 
 static void the_framebuffer_is_handed_over(void)

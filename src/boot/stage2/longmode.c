@@ -37,6 +37,8 @@ extern int                g_ramdiskSize;
 
 /* The MultiBoot structure stage2.asm fills in real mode - only the
  * fields used here. Offsets are from datastructure.inc. */
+#define MB_FLAGS            (0 * 4)     /* bit 31: the E820 map was cut (memory.inc) */
+#define MB_MEMMAP_CUT       0x80000000u
 #define MB_MEMMAP_LENGTH    (11 * 4)    /* number of E820 entries   */
 #define MB_MEMMAP_ADDR      (12 * 4)    /* where they were stored   */
 #define MB_VBE_MODE         (20 * 4)    /* 0 = no mode was chosen   */
@@ -258,6 +260,11 @@ static void FillMemoryMap(const uint8_t *BootHeader)
         (const E820Entry_t *)*(const uint32_t *)(BootHeader + MB_MEMMAP_ADDR);
     uint32_t Count = *(const uint32_t *)(BootHeader + MB_MEMMAP_LENGTH);
     uint32_t i, Out = 0;
+
+    /* Stage 2's E820 loop stopped at its page's 128 entries. */
+    if (*(const uint32_t *)(BootHeader + MB_FLAGS) & MB_MEMMAP_CUT) {
+        g_bootInfo.MemoryMapFlags |= TAAJ_MAP_CUT;
+    }
 
     for (i = 0; i < Count; i++) {
         uint32_t Type = Entries[i].Type;

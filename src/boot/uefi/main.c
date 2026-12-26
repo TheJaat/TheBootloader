@@ -39,6 +39,10 @@
 #include "memkind.h"
 
 #define KERNEL_PATH         L"\\kernel\\kernel.elf"
+/* The boot info's room in the hand-off block: TaajBootInfo_t, padded.
+ * A field added past it would overrun the name that follows. */
+#define INFO_BYTES          256
+_Static_assert(INFO_BYTES >= sizeof(TaajBootInfo_t), "the hand-off block's room for the boot info is smaller than TaajBootInfo_t");
 #define LOADER_NAME         "TheTaaJBoot"   /* the kernel adds "(UEFI)" from BootMethod */
 
 /* The protocol's kernel window: virtual KERNEL_WINDOW + x -> physical x,
@@ -732,7 +736,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     UINTN MapCapacity = MapSize + 16 * DescriptorSize;
     UINTN RegionCapacity = MapCapacity / DescriptorSize;
 
-    const UINTN InfoBytes = 256;  /* TaajBootInfo_t, padded */
+    const UINTN InfoBytes = INFO_BYTES;
     const UINTN NameBytes = 64;
     const UINTN LineBytes = sizeof Entries[0].CommandLine;
     const UINTN CrashBytes = (CRASH_RECORD_MAX + 7) & ~(UINTN)7;  /* the regions after it stay 8-byte aligned */
