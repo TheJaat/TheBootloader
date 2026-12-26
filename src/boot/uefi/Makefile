@@ -78,7 +78,7 @@ A64_CRYPTO_OBJECTS = $(OUT_DIR)/aarch64-monocypher.obj $(OUT_DIR)/aarch64-monocy
 # and they kept their build's time at offset 4 (loaders-build-test).
 UEFI_RULES = Makefile $(ROOT_DIR)/config.mk
 
-$(OUT_DIR)/aarch64.obj: aarch64.c efi.h common.h verify.h menu.h lineedit.h crashvar.h crashrec.h runtime.h $(KEY_HEADER_DIR)/kernel-key.h $(ROOT_DIR)/headers/boot/taajboot.h $(ROOT_DIR)/headers/boot/bootdisk.h $(UEFI_RULES)
+$(OUT_DIR)/aarch64.obj: aarch64.c efi.h common.h verify.h menu.h lineedit.h crashvar.h crashrec.h runtime.h $(KEY_HEADER_DIR)/kernel-key.h $(ROOT_DIR)/headers/boot/taajboot.h $(ROOT_DIR)/headers/boot/bootdisk.h $(ROOT_DIR)/headers/boot/masktoken.h $(UEFI_RULES)
 	@mkdir -p $(OUT_DIR)
 	$(CC) $(A64_CFLAGS) -I$(ROOT_DIR)/headers/boot -I$(MONOCYPHER) -I$(MONOCYPHER)/optional -I$(KEY_HEADER_DIR) -c $< -o $@
 
@@ -93,7 +93,7 @@ $(OUT_DIR)/aarch64-monocypher-ed25519.obj: $(MONOCYPHER)/optional/monocypher-ed2
 $(A64_TARGET): $(OUT_DIR)/aarch64.obj $(A64_CRYPTO_OBJECTS)
 	$(LINK) $(LDFLAGS) -out:$@ $(OUT_DIR)/aarch64.obj $(A64_CRYPTO_OBJECTS)
 
-$(OUT_DIR)/%.obj: %.c efi.h common.h elf64.h relocate.h verify.h menu.h lineedit.h la57.h crashvar.h crashrec.h runtime.h $(KEY_HEADER_DIR)/kernel-key.h $(ROOT_DIR)/headers/boot/taajboot.h $(ROOT_DIR)/headers/boot/bootdisk.h $(UEFI_RULES)
+$(OUT_DIR)/%.obj: %.c efi.h common.h elf64.h relocate.h verify.h menu.h lineedit.h la57.h crashvar.h crashrec.h runtime.h $(KEY_HEADER_DIR)/kernel-key.h $(ROOT_DIR)/headers/boot/taajboot.h $(ROOT_DIR)/headers/boot/bootdisk.h $(ROOT_DIR)/headers/boot/masktoken.h $(UEFI_RULES)
 	@mkdir -p $(OUT_DIR)
 	$(CC) $(CFLAGS) -I$(MONOCYPHER) -I$(MONOCYPHER)/optional -I$(KEY_HEADER_DIR) -c $< -o $@
 

@@ -45,6 +45,7 @@
 #define TAAJ_MENU_H
 
 #include "lineedit.h"
+#include "masktoken.h"
 
 #define MENU_PATH    L"\\kernel\\menu.cfg"
 #define MENU_ENTRIES 9
@@ -363,8 +364,11 @@ static void MenuEntryLine(const MenuEntry *E, int Index, char *Out, UINTN Size)
     UINTN N = MenuAppend(Out, Size, 0, Number);
     N = MenuAppend(Out, Size, N, E->Name);
     if (E->CommandLine[0]) {
+        /* A token's value hidden (masktoken.h, k225-rest-2). */
+        char Shown[sizeof E->CommandLine];
+        MaskToken(E->CommandLine, Shown, sizeof Shown);
         N = MenuAppend(Out, Size, N, " (");
-        N = MenuAppend(Out, Size, N, E->CommandLine);
+        N = MenuAppend(Out, Size, N, Shown);
         MenuAppend(Out, Size, N, ")");
     }
 }

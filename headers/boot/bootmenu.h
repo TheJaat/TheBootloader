@@ -40,6 +40,7 @@
 
 #include <stdint.h>
 #include "../../src/boot/uefi/lineedit.h"
+#include "masktoken.h"
 
 #define BOOTMENU_ENTRIES 9
 /* The BIOS's clock: its tick, 18.2 a second (the PIT's 65536 divider). */
@@ -277,8 +278,11 @@ static int BootMenuChoose(BootMenuEntry *Entries, int Count, int Timeout, uint32
         uint32_t At = BootMenuAppend(Line, sizeof Line, 0, Number);
         At = BootMenuAppend(Line, sizeof Line, At, Entries[N].Name);
         if (Entries[N].CommandLine[0]) {
+            /* A token's value hidden (masktoken.h, k225-rest-2). */
+            char Shown[sizeof Entries[N].CommandLine];
+            MaskToken(Entries[N].CommandLine, Shown, sizeof Shown);
             At = BootMenuAppend(Line, sizeof Line, At, " (");
-            At = BootMenuAppend(Line, sizeof Line, At, Entries[N].CommandLine);
+            At = BootMenuAppend(Line, sizeof Line, At, Shown);
             BootMenuAppend(Line, sizeof Line, At, ")");
         }
         LineSayWrapped(Line, Columns, 5, Say, Context);

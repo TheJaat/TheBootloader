@@ -39,13 +39,15 @@ $(BUILD):
 $(BUILD)/%.o: $(STAGE2)/%.c | $(BUILD)
 	$(CC) $(GCC_FLAGS) $(INCLUDES) -c $< -o $@
 
-$(BUILD)/%.o: %.c harness.h $(STAGE2)/longmode.c $(ROOT_DIR)/src/boot/uefi/crashrec.h $(ROOT_DIR)/src/boot/uefi/relocate.h $(ROOT_DIR)/src/boot/uefi/lineedit.h $(ROOT_DIR)/headers/boot/bootdisk.h $(ROOT_DIR)/headers/boot/bootmenu.h $(ROOT_DIR)/headers/boot/textsize.h | $(BUILD)
+$(BUILD)/%.o: %.c harness.h $(STAGE2)/longmode.c $(ROOT_DIR)/src/boot/uefi/crashrec.h $(ROOT_DIR)/src/boot/uefi/relocate.h $(ROOT_DIR)/src/boot/uefi/lineedit.h $(ROOT_DIR)/headers/boot/bootdisk.h $(ROOT_DIR)/headers/boot/bootmenu.h $(ROOT_DIR)/headers/boot/textsize.h $(ROOT_DIR)/headers/boot/masktoken.h | $(BUILD)
 	$(CC) $(TEST_FLAGS) $(INCLUDES) -c $< -o $@
 
 # The UEFI menu (menu.h) on a console of the test's own (k133-k106-2):
 # L"" strings are CHAR16 there, as in the loaders' own -fshort-wchar.
-$(BUILD)/uefimenu_test.o: uefimenu_test.c harness.h $(ROOT_DIR)/src/boot/uefi/menu.h $(ROOT_DIR)/src/boot/uefi/efi.h $(ROOT_DIR)/src/boot/uefi/lineedit.h | $(BUILD)
-	$(CC) $(TEST_FLAGS) -fshort-wchar $(INCLUDES) -c $< -o $@
+# menu.h includes masktoken.h (k225-rest-2), which the UEFI loader's
+# build finds in headers/boot: so does this one (stack-night-2).
+$(BUILD)/uefimenu_test.o: uefimenu_test.c harness.h $(ROOT_DIR)/src/boot/uefi/menu.h $(ROOT_DIR)/src/boot/uefi/efi.h $(ROOT_DIR)/src/boot/uefi/lineedit.h $(ROOT_DIR)/headers/boot/masktoken.h | $(BUILD)
+	$(CC) $(TEST_FLAGS) -fshort-wchar $(INCLUDES) -I $(ROOT_DIR)/headers/boot -c $< -o $@
 
 # Linked far above stage 2's addresses (Linux's usual 0x08048000), so
 # that the low 16 MiB are free for the tests to map.
