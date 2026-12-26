@@ -28,9 +28,14 @@
 #include <stddef.h>
 
 /* The low memory every test may use: everything stage 2's C code touches
- * at a fixed address, and room for the kernel file. */
+ * at a fixed address, and room for the kernel file - read whole at
+ * 0x300000 (elf.c's KERNEL_ELF_READ). 64 MiB, not 16: kernel64.elf with
+ * its embedded programs grew to 16.8 MB (TheTaaJ's stack-night-1,
+ * 2026-12-26), so its end, near 0x1330000, was past a 16 MiB mapping and
+ * stage2-test's read of it segfaulted. The real stage 2 has no such
+ * limit (boot64-test boots that kernel by BIOS). */
 #define LOW_MEMORY_START 0x60000u     /* the BIOS buffer */
-#define LOW_MEMORY_END   0x1000000u     /* 16 MiB */
+#define LOW_MEMORY_END   0x4000000u     /* 64 MiB */
 
 /* ---- output ---------------------------------------------------------- */
 
