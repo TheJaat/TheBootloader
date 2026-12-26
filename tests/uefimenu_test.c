@@ -28,6 +28,7 @@ static char Said[4096];
 static uint32_t SaidLength;
 static int TextSets;          /* SetMode calls on the console */
 static int TextSetFails;      /* the console refuses every SetMode */
+static int TextSetFailsAfter; /* it refuses every SetMode after this many */
 /* The GOP: mode 0 the firmware's, mode 1 the one the console's 100 x 31
  * mode wants. GopFollows: the console sets the GOP's mode for each of
  * its text modes (1 for mode 2, else 0); GopFollowsBack: also back to 0
@@ -59,7 +60,7 @@ static EFI_STATUS EFIAPI FakeSetMode(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *This, UINT
 {
     (void)This;
     TextSets++;
-    if (TextSetFails || N >= 3) return EFI_UNSUPPORTED;
+    if (TextSetFails || N >= 3 || (TextSetFailsAfter && TextSets > TextSetFailsAfter)) return EFI_UNSUPPORTED;
     TextMode.Mode = (int32_t)N;
     if (GopFollows && (N == 2 || GopFollowsBack)) GopMode.Mode = N == 2 ? 1 : 0;
     return EFI_SUCCESS;
@@ -152,7 +153,7 @@ static void firmware(int32_t Mode, int WithGop, int Follows, int FollowsBack)
     HaveGop = WithGop;
     GopFollows = Follows;
     GopFollowsBack = FollowsBack;
-    GopSets = TextSets = TextSetFails = 0;
+    GopSets = TextSets = TextSetFails = TextSetFailsAfter = 0;
     SaidLength = 0;
     Said[0] = 0;
 }
@@ -312,6 +313,18 @@ static void columns_tests(void)
     Keys = "1";
     MenuChoose(E, 2, 1, 100);
     CHECK(!contains(Said, "put back") && GopSets == 0, "a refused SetMode put a mode back");
+
+    /* The menu's mode set, then putting the console's back refused: said
+     * so, and not also "put back: N columns" (k133-k106-2's review); the
+     * GOP, left at the menu's resolution, still put back. */
+    firmware(0, 1, 1, 0);
+    TextSetFailsAfter = 1;
+    Keys = "1";
+    MenuChoose(E, 2, 1, 100);
+    CHECK(TextSets == 2 && TextMode.Mode == 2, "the refused put-back not tried, or the mode changed anyway");
+    CHECK(contains(Said, "  the console's mode could not be put back\r\n"), "a refused put-back not said");
+    CHECK(!contains(Said, "the console's mode put back:"), "a refused put-back still said put back");
+    CHECK(GopMode.Mode == 0 && contains(Said, "  the screen's mode put back\r\n"), "with the text mode refused, the GOP not put back");
 }
 
 void uefimenu_tests(void)

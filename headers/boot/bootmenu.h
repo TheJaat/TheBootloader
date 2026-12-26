@@ -29,6 +29,9 @@
  * paths over 95 and command lines over 127 are cut; at most
  * BOOTMENU_ENTRIES entries. The path "default" is the kernel the loader
  * would boot with no menu - on an installed disk, A/B's choice (K132).
+ * The file is ASCII (k133-k106-2): a tab is read as a space, every
+ * other byte outside 0x20-0x7E '?', so a path with a non-ASCII name
+ * cannot be written in it.
  *
  * Pure C: no library, no globals - stage 2 is freestanding. */
 

@@ -15,6 +15,11 @@
  * A line is at most 255 bytes; names over 47 bytes, paths over 95 and
  * command lines over 127 are cut. At most MENU_ENTRIES entries.
  *
+ * The file is ASCII (k133-k106-2): a tab is read as a space, and every
+ * other byte outside 0x20-0x7E - control bytes, DEL, UTF-8 - becomes
+ * '?' before anything draws or uses it. So a kernel path with a
+ * non-ASCII name cannot be written in menu.cfg.
+ *
  * The kernel "default" is the one A/B picks (K132, ab.h): the good
  * kernel, or the one being tried - \kernel\kernel.elf with no
  * boot.state.
@@ -272,14 +277,15 @@ static void MenuSetColumns(int Wanted, MenuScreen *Was)
 
 /* After the menu: the text mode MenuSetColumns changed set back, and
  * the GOP's mode, if that changed with it and the text mode's own
- * setting did not put it back. Said on the console, so a test sees it. */
+ * setting did not put it back - tried even if the text mode was not.
+ * Said on the console, so a test sees it: "put back: N columns" only
+ * when the text mode really was. */
 static void MenuPutBack(const MenuScreen *Was)
 {
     if (Was->TextMode < 0) return;
     MENU_SET_MODE SetMode = (MENU_SET_MODE)ST->ConOut->SetMode;
-    if (EFI_ERROR(SetMode(ST->ConOut, (UINTN)Was->TextMode))) {
-        Print(L"  the console's mode could not be put back\r\n");
-    }
+    int TextBack = !EFI_ERROR(SetMode(ST->ConOut, (UINTN)Was->TextMode));
+    if (!TextBack) Print(L"  the console's mode could not be put back\r\n");
     EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop = Was->Gop;
     if (Gop && Gop->Mode && Gop->Mode->Mode != Was->GopMode) {
         if (EFI_ERROR(Gop->SetMode(Gop, Was->GopMode))) {
@@ -288,6 +294,7 @@ static void MenuPutBack(const MenuScreen *Was)
             Print(L"  the screen's mode put back\r\n");
         }
     }
+    if (!TextBack) return;
     Print(L"  the console's mode put back: ");
     PrintDecimal((uint64_t)MenuColumns());
     Print(L" columns\r\n");
