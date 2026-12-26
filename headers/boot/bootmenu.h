@@ -74,13 +74,20 @@ typedef int (*BootMenuKey)(void *Context, uint32_t Ticks);
 typedef void (*BootMenuSay)(void *Context, const char *Text);
 
 /* Copies the field [From, To) without the spaces around it, cut to
- * Size - 1 bytes, zero-ended. */
+ * Size - 1 bytes, zero-ended. A tab in it becomes a space, and any
+ * other byte that is not printable ASCII (a control byte, DEL, a byte
+ * over 0x7E) '?' (k133-k106-2): the names and lines are drawn on the
+ * screen and the serial port as they are, where an Escape or a "\r"
+ * from the file would move the cursor or start a terminal's sequence. */
 static void BootMenuField(const char *From, const char *To, char *Out, uint32_t Size)
 {
     while (From < To && (*From == ' ' || *From == '\t')) From++;
     while (To > From && (To[-1] == ' ' || To[-1] == '\t' || To[-1] == '\r')) To--;
     uint32_t N = 0;
-    while (From < To && N + 1 < Size) Out[N++] = *From++;
+    while (From < To && N + 1 < Size) {
+        unsigned char C = (unsigned char)*From++;
+        Out[N++] = C == '\t' ? ' ' : C < 0x20 || C > 0x7E ? '?' : (char)C;
+    }
     Out[N] = 0;
 }
 
@@ -90,6 +97,18 @@ static int BootMenuStarts(const char *Text, const char *Word)
         if (*Text++ != *Word++) return 0;
     }
     return 1;
+}
+
+/* A setting's number: after Word and one space or more (k133-k106-2:
+ * "columns  40" too), or 0 if Text is not Word and its value. */
+static const char *BootMenuSetting(const char *Text, const char *Word)
+{
+    while (*Word) {
+        if (*Text++ != *Word++) return 0;
+    }
+    if (*Text != ' ') return 0;
+    while (*Text == ' ') Text++;
+    return Text;
 }
 
 /* Reads menu.cfg's text: its entries (how many), its timeout and the
@@ -106,15 +125,16 @@ static int BootMenuParse(const char *Text, uint32_t Size, BootMenuEntry *Entries
         BootMenuField(Line, Stop, Buffer, sizeof Buffer);
         Line = Stop + 1;
         if (Buffer[0] == '#' || Buffer[0] == 0) continue;
-        if (BootMenuStarts(Buffer, "timeout ")) {
+        const char *Value;
+        if ((Value = BootMenuSetting(Buffer, "timeout"))) {
             int Seconds = 0;
-            for (const char *P = Buffer + 8; *P >= '0' && *P <= '9' && Seconds <= 60; P++) Seconds = Seconds * 10 + (*P - '0');
+            for (const char *P = Value; *P >= '0' && *P <= '9' && Seconds <= 60; P++) Seconds = Seconds * 10 + (*P - '0');
             *Timeout = Seconds > 60 ? 60 : Seconds;
             continue;
         }
-        if (BootMenuStarts(Buffer, "columns ")) {
+        if ((Value = BootMenuSetting(Buffer, "columns"))) {
             int Wanted = 0;
-            for (const char *P = Buffer + 8; *P >= '0' && *P <= '9' && Wanted < 256; P++) Wanted = Wanted * 10 + (*P - '0');
+            for (const char *P = Value; *P >= '0' && *P <= '9' && Wanted < 256; P++) Wanted = Wanted * 10 + (*P - '0');
             *Columns = Wanted > 255 ? 0 : Wanted;
             continue;
         }

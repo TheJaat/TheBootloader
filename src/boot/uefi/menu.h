@@ -63,14 +63,33 @@ typedef struct {
 } MenuEntry;
 
 /* Copies the field [From, To) without the spaces around it, cut to
- * Size - 1 bytes, zero-ended. */
+ * Size - 1 bytes, zero-ended. A tab in it becomes a space, and any
+ * other byte that is not printable ASCII '?' (k133-k106-2): the names
+ * and lines are drawn on the console as they are - OVMF's serial
+ * console passes an Escape on to the terminal. As bootmenu.h's
+ * BootMenuField. */
 static void MenuField(const char *From, const char *To, char *Out, UINTN Size)
 {
     while (From < To && (*From == ' ' || *From == '\t')) From++;
     while (To > From && (To[-1] == ' ' || To[-1] == '\t' || To[-1] == '\r')) To--;
     UINTN N = 0;
-    while (From < To && N + 1 < Size) Out[N++] = *From++;
+    while (From < To && N + 1 < Size) {
+        unsigned char C = (unsigned char)*From++;
+        Out[N++] = C == '\t' ? ' ' : C < 0x20 || C > 0x7E ? '?' : (char)C;
+    }
     Out[N] = 0;
+}
+
+/* A setting's number: after Word and one space or more ("columns  40"
+ * too, k133-k106-2), or 0 if Text is not Word and its value. */
+static const char *MenuSetting(const char *Text, const char *Word)
+{
+    while (*Word) {
+        if (*Text++ != *Word++) return 0;
+    }
+    if (*Text != ' ') return 0;
+    while (*Text == ' ') Text++;
+    return Text;
 }
 
 /* Reads menu.cfg's text: its entries (how many), its timeout and the
@@ -87,17 +106,16 @@ static int MenuParse(const char *Text, UINTN Size, MenuEntry *Entries, int *Time
         MenuField(Line, Stop, Buffer, sizeof Buffer);
         Line = Stop + 1;
         if (Buffer[0] == '#' || Buffer[0] == 0) continue;
-        if (Buffer[0] == 't' && Buffer[1] == 'i' && Buffer[2] == 'm' && Buffer[3] == 'e'
-            && Buffer[4] == 'o' && Buffer[5] == 'u' && Buffer[6] == 't' && Buffer[7] == ' ') {
+        const char *Value;
+        if ((Value = MenuSetting(Buffer, "timeout"))) {
             int Seconds = 0;
-            for (const char *P = Buffer + 8; *P >= '0' && *P <= '9'; P++) Seconds = Seconds * 10 + (*P - '0');
+            for (const char *P = Value; *P >= '0' && *P <= '9' && Seconds <= 60; P++) Seconds = Seconds * 10 + (*P - '0');
             *Timeout = Seconds > 60 ? 60 : Seconds;
             continue;
         }
-        if (Buffer[0] == 'c' && Buffer[1] == 'o' && Buffer[2] == 'l' && Buffer[3] == 'u'
-            && Buffer[4] == 'm' && Buffer[5] == 'n' && Buffer[6] == 's' && Buffer[7] == ' ') {
+        if ((Value = MenuSetting(Buffer, "columns"))) {
             int Wanted = 0;
-            for (const char *P = Buffer + 8; *P >= '0' && *P <= '9' && Wanted < 256; P++) Wanted = Wanted * 10 + (*P - '0');
+            for (const char *P = Value; *P >= '0' && *P <= '9' && Wanted < 256; P++) Wanted = Wanted * 10 + (*P - '0');
             *Columns = Wanted > 255 ? 0 : Wanted;
             continue;
         }
@@ -208,22 +226,71 @@ static uint32_t MenuColumns(void)
     return (uint32_t)Columns;
 }
 
+/* What `columns N` changed, to be put back after the menu
+ * (k133-k106-2): the console's text mode, and the graphics mode under
+ * it - a graphics console (OVMF's) may set its GOP to another
+ * resolution for a text mode of another size, and the kernel is to be
+ * given the screen the firmware chose (main.c's FindFramebuffer, after
+ * the menu, takes the GOP's mode as it finds it). */
+typedef struct {
+    int32_t TextMode;                    /* -1: the text mode not changed */
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop;   /* 0: no GOP */
+    uint32_t GopMode;
+} MenuScreen;
+
 /* menu.cfg's `columns N`: the console set to the first of its modes N
- * columns wide, if it has one; else, or if it is already, left. */
-static void MenuSetColumns(int Wanted)
+ * columns wide, if it has one; else, or if it is already, left. Was:
+ * what to put back (MenuPutBack). */
+static void MenuSetColumns(int Wanted, MenuScreen *Was)
 {
     MENU_TEXT_MODE *Mode = (MENU_TEXT_MODE *)ST->ConOut->Mode;
     MENU_QUERY_MODE QueryMode = (MENU_QUERY_MODE)ST->ConOut->QueryMode;
     MENU_SET_MODE SetMode = (MENU_SET_MODE)ST->ConOut->SetMode;
+    Was->TextMode = -1;
+    Was->Gop = 0;
+    Was->GopMode = 0;
     if (Wanted <= 0 || !Mode || !QueryMode || !SetMode || MenuColumns() == (uint32_t)Wanted) return;
+    EFI_GUID GopGuid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop = 0;
+    if (!EFI_ERROR(BS->LocateProtocol(&GopGuid, 0, (void **)&Gop)) && Gop && Gop->Mode) {
+        Was->Gop = Gop;
+        Was->GopMode = Gop->Mode->Mode;
+    }
+    int32_t Before = Mode->Mode;
     for (int32_t N = 0; N < Mode->MaxMode; N++) {
         UINTN Columns = 0, Rows = 0;
         if (EFI_ERROR(QueryMode(ST->ConOut, (UINTN)N, &Columns, &Rows)) || Columns != (UINTN)Wanted) continue;
-        if (!EFI_ERROR(SetMode(ST->ConOut, (UINTN)N))) return;
+        if (!EFI_ERROR(SetMode(ST->ConOut, (UINTN)N))) {
+            Was->TextMode = Before;
+            return;
+        }
     }
     Print(L"  no console mode ");
     PrintDecimal((uint64_t)Wanted);
     Print(L" columns wide: the console's kept\r\n");
+}
+
+/* After the menu: the text mode MenuSetColumns changed set back, and
+ * the GOP's mode, if that changed with it and the text mode's own
+ * setting did not put it back. Said on the console, so a test sees it. */
+static void MenuPutBack(const MenuScreen *Was)
+{
+    if (Was->TextMode < 0) return;
+    MENU_SET_MODE SetMode = (MENU_SET_MODE)ST->ConOut->SetMode;
+    if (EFI_ERROR(SetMode(ST->ConOut, (UINTN)Was->TextMode))) {
+        Print(L"  the console's mode could not be put back\r\n");
+    }
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop = Was->Gop;
+    if (Gop && Gop->Mode && Gop->Mode->Mode != Was->GopMode) {
+        if (EFI_ERROR(Gop->SetMode(Gop, Was->GopMode))) {
+            Print(L"  the screen's mode could not be put back\r\n");
+        } else {
+            Print(L"  the screen's mode put back\r\n");
+        }
+    }
+    Print(L"  the console's mode put back: ");
+    PrintDecimal((uint64_t)MenuColumns());
+    Print(L" columns\r\n");
 }
 
 /* lineedit.h's pieces said on the console: '\n' as "\r\n". */
@@ -310,14 +377,12 @@ static void MenuPromptLine(int Count, int Timeout, char *Out, UINTN Size)
     MenuAppend(Out, Size, N, " s");
 }
 
-/* Lists the entries and waits for a choice: its index. */
-/* Columns: menu.cfg's `columns` (0 for none). Each line is wrapped at
- * its words to the console's width (k133-k106-1); on 80 columns every
- * line is as it always was. */
-static int MenuChoose(MenuEntry *Entries, int Count, int Timeout, int Columns)
+/* Lists the entries and waits for a choice: its index. Each line is
+ * wrapped at its words to the console's width (k133-k106-1); on 80
+ * columns every line is as it always was. */
+static int MenuChooseOn(MenuEntry *Entries, int Count, int Timeout)
 {
     EFI_SIMPLE_TEXT_INPUT_PROTOCOL *In = (EFI_SIMPLE_TEXT_INPUT_PROTOCOL *)ST->ConIn;
-    MenuSetColumns(Columns);
     uint32_t Width = MenuColumns();
     char Line[256];
     Print(L"\r\n");
@@ -355,6 +420,19 @@ static int MenuChoose(MenuEntry *Entries, int Count, int Timeout, int Columns)
         if (Left > 0) Left--;
         BS->Stall(100000);
     }
+}
+
+/* The menu (MenuChooseOn) on a console Columns wide - menu.cfg's
+ * `columns`, 0 for none - and the console's and the screen's modes put
+ * back after it (k133-k106-2): the kernel's framebuffer is the
+ * firmware's, not the menu's. */
+static int MenuChoose(MenuEntry *Entries, int Count, int Timeout, int Columns)
+{
+    MenuScreen Was;
+    MenuSetColumns(Columns, &Was);
+    int Chosen = MenuChooseOn(Entries, Count, Timeout);
+    MenuPutBack(&Was);
+    return Chosen;
 }
 
 #endif

@@ -5,6 +5,7 @@
 
 #include "harness.h"
 #include <boot/bootmenu.h>
+#include <boot/textsize.h>
 
 static int same(const char *a, const char *b)
 {
@@ -329,6 +330,59 @@ static void editor_tests(void)
     CHECK(columns == 132, "columns changed with no columns line");
 }
 
+/* k133-k106-2: settings with more than one space; control bytes in
+ * menu.cfg made printable before anything draws them. */
+static void review_tests(void)
+{
+    BootMenuEntry e[BOOTMENU_ENTRIES];
+    int timeout = 3, columns = 0;
+    const char *two = "columns  40\ntimeout   5\nentry A | a |\n";
+    CHECK(BootMenuParse(two, length(two), e, &timeout, &columns) == 1, "a menu with spaced settings lost its entry");
+    CHECK(columns == 40, "\"columns  40\" (two spaces) not read");
+    CHECK(timeout == 5, "\"timeout   5\" (three spaces) not read");
+    columns = 0;
+    BootMenuParse("columns\t40\n", 11, e, &timeout, &columns);
+    CHECK(columns == 40, "\"columns<tab>40\" not read");
+    columns = 7;
+    BootMenuParse("columns40\n", 10, e, &timeout, &columns);
+    CHECK(columns == 7, "\"columns40\" (no space) taken as a setting");
+
+    const char bad[] = "entry Bad\x1b[2Jname\x7f | \\kernel\\kernel.elf | quiet\x08\x08x\tdebug\xc3\xa9\n";
+    CHECK(BootMenuParse(bad, sizeof bad - 1, e, &timeout, &columns) == 1, "an entry with control bytes lost");
+    CHECK(same(e[0].Name, "Bad?[2Jname?"), "Escape and DEL in a name kept as they are");
+    CHECK(same(e[0].CommandLine, "quiet??x debug??"), "backspaces, a tab or bytes over 0x7E in a command line not made printable");
+    CHECK(same(e[0].Path, "\\kernel\\kernel.elf"), "the path of an entry with control bytes elsewhere changed");
+    static const int one[] = { '1' };
+    Script s = { one, 1 };
+    CHECK(BootMenuChoose(e, 1, 2, 80, script_key, script_say, &s) == 0, "the entry with control bytes not chosen");
+    int clean = 1;
+    for (const char *p = s.said; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == 0x1B || c == 0x7F || c == 8 || c >= 0x80) clean = 0;
+    }
+    CHECK(clean, "a control byte from menu.cfg said on the screen");
+
+    /* Stage 2's screen size (textsize.h): the BIOS's counts, cut to the
+     * 32 KiB of text memory. */
+    int c, r;
+    TextSize(80, 24, &c, &r);
+    CHECK(c == 80 && r == 25, "mode 3's 80 x 25 not taken as the BIOS says it");
+    TextSize(40, 24, &c, &r);
+    CHECK(c == 40 && r == 25, "mode 1's 40 x 25 not taken");
+    TextSize(80, 49, &c, &r);
+    CHECK(c == 80 && r == 50, "80 x 50 not taken");
+    TextSize(255, 99, &c, &r);
+    CHECK(c == 255 && c * r <= TEXTSIZE_CELLS && (r + 1) * c > TEXTSIZE_CELLS, "255 x 100 not cut to the rows 32 KiB holds");
+    TextSize(132, 59, &c, &r);
+    CHECK(c == 132 && r == 60, "132 x 60 (15,840 cells) cut though it fits");
+    TextSize(200, 99, &c, &r);
+    CHECK(c == 200 && r == 81, "200 x 100 not cut to 81 rows");
+    TextSize(0, 0, &c, &r);
+    CHECK(c == 80 && r == 25, "a BIOS that says nothing not taken as 80 x 25");
+    TextSize(1000, 200, &c, &r);
+    CHECK(c == 80 && r == 25, "counts out of range not taken as 80 x 25");
+}
+
 void bootmenu_tests(void)
 {
     parse_tests();
@@ -336,4 +390,5 @@ void bootmenu_tests(void)
     command_line_tests();
     choose_tests();
     editor_tests();
+    review_tests();
 }

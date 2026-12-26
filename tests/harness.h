@@ -126,5 +126,6 @@ void lineedit_tests(void);
 void bootdisk_tests(void);
 void relocate_tests(const char *real_kernel);
 void bootmenu_tests(void);
+void uefimenu_tests(void);
 
 #endif

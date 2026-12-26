@@ -1,21 +1,23 @@
 #include <print.h>
 #include <port_io.h>
 #include <revision.h>  // For build information
+#include <boot/textsize.h>
 
 
 // The text screen's size: the BIOS's own counts in its data area -
 // columns at 0040:004A, rows less one at 0040:0084 - so a text mode not
 // 80 wide (the boot menu's `columns 40`, TheTaaJ K133, k133-k106-1) is
 // written and wrapped by its real width. Mode 3's 80 x 25 if the BIOS
-// says nothing sensible. Read once, and again by boot_screen_reset.
+// says nothing sensible, and never more cells than the 32 KiB of text
+// memory holds (textsize.h, k133-k106-2). Read once, and again by
+// boot_screen_reset.
 static int screen_columns = 0;
 static int screen_rows = 0;
 
 static void screen_size(void) {
     unsigned short columns = *(volatile unsigned short *)0x44A;
     unsigned char rows = *(volatile unsigned char *)0x484;
-    screen_columns = columns >= 20 && columns <= 255 ? columns : 80;
-    screen_rows = rows >= 9 && rows < 100 ? rows + 1 : 25;
+    TextSize(columns, rows, &screen_columns, &screen_rows);
 }
 
 static int screen_width(void) {
