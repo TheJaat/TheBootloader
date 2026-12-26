@@ -210,10 +210,41 @@ static void choose_tests(void)
     CHECK(length(full.CommandLine) == 127 && full.CommandLine[126] == 'y', "a full command line took more keys");
 }
 
+/* k225-rest-2's third review: a token's value never shown, in the
+ * listing and by MaskToken itself. */
+static void mask_tests(void)
+{
+    char out[128];
+    MaskToken("netdebug=10.0.2.15,10.0.2.2:6666,token=00112233445566778899aabbccddeeff", out, sizeof out);
+    CHECK(same(out, "netdebug=10.0.2.15,10.0.2.2:6666,token=(hidden)"), "the token's value hidden");
+    MaskToken("recovery netdebug=1.2.3.4,token=aa,5.6.7.8 token=bb\ttoken=cc", out, sizeof out);
+    CHECK(same(out, "recovery netdebug=1.2.3.4,token=(hidden),5.6.7.8 token=(hidden)\ttoken=(hidden)"), "every token, up to a comma, space or tab");
+    MaskToken("recovery slot=a", out, sizeof out);
+    CHECK(same(out, "recovery slot=a"), "a line with none as it was");
+    MaskToken("token= x", out, sizeof out);
+    CHECK(same(out, "token= x"), "an empty value: nothing to hide");
+    MaskToken("a token=0011223344556677", out, 12);
+    CHECK(same(out, "a token=(hi") && length(out) == 11, "cut to the room given, zero-ended");
+    MaskToken("x", out, 0);
+
+    /* The listing itself. */
+    BootMenuEntry e[1];
+    int timeout = 0;
+    const char *cfg = "timeout 0\nentry TheTaaJ | default | netdebug=10.0.2.15,10.0.2.2,token=0011223344556677\n";
+    CHECK(BootMenuParse(cfg, length(cfg), e, &timeout) == 1, "the entry read");
+    static const int keys[] = { BOOTMENU_NO_KEY };
+    Script s = { keys, 1, 0, {0}, 0, {0}, 0 };
+    BootMenuChoose(e, 1, timeout, script_key, script_say, &s);
+    CHECK(contains(s.said, "token=(hidden))"), "the menu lists the line with the token hidden");
+    CHECK(!contains(s.said, "0011223344556677"), "the token's value is not said");
+    CHECK(same(e[0].CommandLine, "netdebug=10.0.2.15,10.0.2.2,token=0011223344556677"), "the kernel still gets it whole");
+}
+
 void bootmenu_tests(void)
 {
     parse_tests();
     path_tests();
     command_line_tests();
     choose_tests();
+    mask_tests();
 }

@@ -29,6 +29,7 @@
 #define TAAJ_BOOTMENU_H
 
 #include <stdint.h>
+#include "masktoken.h"
 
 #define BOOTMENU_ENTRIES 9
 /* The BIOS's clock: its tick, 18.2 a second (the PIT's 65536 divider). */
@@ -209,8 +210,11 @@ static int BootMenuChoose(BootMenuEntry *Entries, int Count, int Timeout, BootMe
         Say(Context, Number);
         Say(Context, Entries[N].Name);
         if (Entries[N].CommandLine[0]) {
+            /* A token's value hidden (masktoken.h). */
+            char Shown[sizeof Entries[N].CommandLine];
+            MaskToken(Entries[N].CommandLine, Shown, sizeof Shown);
             Say(Context, " (");
-            Say(Context, Entries[N].CommandLine);
+            Say(Context, Shown);
             Say(Context, ")");
         }
         Say(Context, "\n");

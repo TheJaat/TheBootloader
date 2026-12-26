@@ -392,6 +392,36 @@ static uint32_t PutRngSeed(uint8_t *New, uint32_t NameOffset)
     return 12 + RngSeedSize;
 }
 
+/* "taaj,uefi" (k225-rest-2's third review): an empty property in
+ * /chosen, always - the kernel's word that UEFI firmware started it, so
+ * it asks that firmware about Secure Boot before its gdb stub may wait.
+ * Without it on QEMU's virt the kernel takes the boot for QEMU's
+ * -kernel; on any other machine it takes it for UEFI's all the same. */
+static uint32_t PutUefi(uint8_t *New, uint32_t NameOffset)
+{
+    PutBe32(New, FDT_PROP);
+    PutBe32(New + 4, 0);
+    PutBe32(New + 8, NameOffset);
+    return 12;
+}
+
+/* The same word for a tree whose structure could not be walked (the
+ * caller then copies it as it is, Size bytes at New): a node "taaj,uefi"
+ * put last in the root, just before its end - which needs no walk, only
+ * the block's last two tokens. Returns the bytes added (0 if the block
+ * does not end so: then nothing can be said). */
+static uint32_t PutUefiNode(uint8_t *New, uint32_t Size)
+{
+    if (Size < 8 || Be32(New + Size - 8) != FDT_END_NODE || Be32(New + Size - 4) != FDT_END) return 0;
+    uint8_t *At = New + Size - 8;
+    PutBe32(At, FDT_BEGIN_NODE);
+    memcpy(At + 4, "taaj,uefi\0\0\0", 12);
+    PutBe32(At + 16, FDT_END_NODE);
+    PutBe32(At + 20, FDT_END_NODE);
+    PutBe32(At + 24, FDT_END);
+    return 20;
+}
+
 static uint32_t PutBootDisk(uint8_t *New, uint32_t NameOffset)
 {
     if (!BootDiskSize) return 0;
@@ -417,7 +447,8 @@ static uint32_t PutRuntime(uint8_t *New, uint32_t NameOffset)
 /* Copies the structure block from Old to New, with Line as /chosen's
  * "bootargs" (K133) unless it is empty - put first in /chosen, any
  * "bootargs" it had left out - and the crash record and the runtime
- * services after it (K224), and the boot disk after them (K78); a
+ * services after it (K224), and the boot disk after them (K78), and
+ * "taaj,uefi" last (k225-rest-2's third review); a
  * /chosen made at the end of the root if
  * there is none. Its
  * name is the string at NameOffset. The tokens are walked one by one:
@@ -451,6 +482,7 @@ static uint32_t CopyStructure(uint8_t *New, const uint8_t *Old, uint32_t Size, c
                 At += PutBootDisk(New + At, NameOffset + 9 + 18 + 17);
                 At += PutBootVolume(New + At, NameOffset + 9 + 18 + 17 + 15);
                 At += PutRngSeed(New + At, NameOffset + 9 + 18 + 17 + 15 + 17);
+                At += PutUefi(New + At, NameOffset + 9 + 18 + 17 + 15 + 17 + 14);
             }
             continue;
         }
@@ -476,6 +508,7 @@ static uint32_t CopyStructure(uint8_t *New, const uint8_t *Old, uint32_t Size, c
                 At += PutBootDisk(New + At, NameOffset + 9 + 18 + 17);
                 At += PutBootVolume(New + At, NameOffset + 9 + 18 + 17 + 15);
                 At += PutRngSeed(New + At, NameOffset + 9 + 18 + 17 + 15 + 17);
+                At += PutUefi(New + At, NameOffset + 9 + 18 + 17 + 15 + 17 + 14);
                 PutBe32(New + At, FDT_END_NODE);
                 At += 4;
                 HaveChosen = 1;
@@ -524,17 +557,19 @@ static uint32_t WriteDeviceTree(uint8_t *New, const uint8_t *Old, const Range *R
      * is a multiple of 8), then the strings. */
     PutBe32(New + FDT_RESERVED_OFFSET, FDT_HEADER_SIZE);
     PutBe32(New + FDT_STRUCT_OFFSET, At);
-    uint32_t Copied = (Line[0] || CrashRecordSize || RuntimeSize || BootDiskSize || BootVolumeSize || RngSeedSize) ? CopyStructure(New + At, Old + Struct, StructSize, Line, StringsSize, Old + Strings, StringsSize) : 0;
+    /* Always walked: "taaj,uefi" goes in every time (k225-rest-2's
+     * third review). */
+    uint32_t Copied = CopyStructure(New + At, Old + Struct, StructSize, Line, StringsSize, Old + Strings, StringsSize);
     if (Copied == 0) {
         memcpy(New + At, Old + Struct, StructSize);
-        Copied = StructSize;
+        Copied = StructSize + PutUefiNode(New + At, StructSize);
     }
     PutBe32(New + FDT_STRUCT_SIZE, Copied);
     At += Copied;
     PutBe32(New + FDT_STRINGS_OFFSET, At);
     memcpy(New + At, Old + Strings, StringsSize);
     At += StringsSize;
-    if (Line[0] || CrashRecordSize || RuntimeSize || BootDiskSize || BootVolumeSize || RngSeedSize) {
+    {
         /* The properties' names, after the old strings (unused if the
          * structure could not be walked, and was copied as it was). */
         memcpy(New + At, "bootargs", 9);
@@ -555,6 +590,9 @@ static uint32_t WriteDeviceTree(uint8_t *New, const uint8_t *Old, const Range *R
         memcpy(New + At, "taaj,rng-seed", 14);
         At += 14;
         StringsSize += 14;
+        memcpy(New + At, "taaj,uefi", 10);
+        At += 10;
+        StringsSize += 10;
     }
     PutBe32(New + FDT_STRINGS_SIZE, StringsSize);
     PutBe32(New + FDT_TOTAL_SIZE, At);
@@ -736,7 +774,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
                           + 12 + sizeof RuntimeProperty + 17
                           + 12 + ((BOOT_DISK_PROPERTY + 3) & ~3U) + 15
                           + 12 + sizeof BootVolumeProperty + 17
-                          + 12 + sizeof RngSeedProperty + 14;
+                          + 12 + sizeof RngSeedProperty + 14
+                          + 12 + 10 + 20; /* "taaj,uefi", or its node */
     /* The runtime services (K224), for the kernel's SetVariable: the
      * table's address does not change at ExitBootServices. */
     RuntimeTable = (uint64_t)(uintptr_t)ST->RuntimeServices;

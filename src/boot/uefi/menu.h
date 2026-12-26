@@ -31,6 +31,7 @@
 #define TAAJ_MENU_H
 
 #include "lineedit.h"
+#include "masktoken.h"
 
 #define MENU_PATH    L"\\kernel\\menu.cfg"
 #define MENU_ENTRIES 9
@@ -246,8 +247,11 @@ static int MenuChoose(MenuEntry *Entries, int Count, int Timeout)
         Print(Number);
         PrintAscii(Entries[N].Name);
         if (Entries[N].CommandLine[0]) {
+            /* A token's value hidden (masktoken.h, k225-rest-2). */
+            char Shown[sizeof Entries[N].CommandLine];
+            MaskToken(Entries[N].CommandLine, Shown, sizeof Shown);
             Print(L" (");
-            PrintAscii(Entries[N].CommandLine);
+            PrintAscii(Shown);
             Print(L")");
         }
         Print(L"\r\n");

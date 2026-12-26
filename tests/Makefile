@@ -39,7 +39,7 @@ $(BUILD):
 $(BUILD)/%.o: $(STAGE2)/%.c | $(BUILD)
 	$(CC) $(GCC_FLAGS) $(INCLUDES) -c $< -o $@
 
-$(BUILD)/%.o: %.c harness.h $(STAGE2)/longmode.c $(ROOT_DIR)/src/boot/uefi/crashrec.h $(ROOT_DIR)/src/boot/uefi/relocate.h $(ROOT_DIR)/src/boot/uefi/lineedit.h $(ROOT_DIR)/headers/boot/bootdisk.h $(ROOT_DIR)/headers/boot/bootmenu.h | $(BUILD)
+$(BUILD)/%.o: %.c harness.h $(STAGE2)/longmode.c $(ROOT_DIR)/src/boot/uefi/crashrec.h $(ROOT_DIR)/src/boot/uefi/relocate.h $(ROOT_DIR)/src/boot/uefi/lineedit.h $(ROOT_DIR)/headers/boot/bootdisk.h $(ROOT_DIR)/headers/boot/bootmenu.h $(ROOT_DIR)/headers/boot/masktoken.h | $(BUILD)
 	$(CC) $(TEST_FLAGS) $(INCLUDES) -c $< -o $@
 
 # Linked far above stage 2's addresses (Linux's usual 0x08048000), so
