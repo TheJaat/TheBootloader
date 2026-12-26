@@ -259,15 +259,26 @@ static void FillMemoryMap(const uint8_t *BootHeader)
     uint32_t Count = *(const uint32_t *)(BootHeader + MB_MEMMAP_LENGTH);
     uint32_t i, Out = 0;
 
-    for (i = 0; i < Count && Out < MEMORY_REGIONS_MAX; i++) {
+    for (i = 0; i < Count; i++) {
         uint32_t Type = Entries[i].Type;
 
         if (Entries[i].Length == 0) {
             continue;
         }
-        /* Types 1-5 are passed through; anything newer or vendor-
-         * specific is treated as reserved, the only safe reading. */
-        if (Type < TAAJ_MEMORY_USABLE || Type > TAAJ_MEMORY_BAD) {
+        if (Out == MEMORY_REGIONS_MAX) {
+            /* No room: the kernel is told the map is short. */
+            g_bootInfo.MemoryMapFlags |= TAAJ_MAP_CUT;
+            break;
+        }
+        /* Types 1-5 are passed through; persistent memory (7, and 12,
+         * the older PRAM) and soft-reserved memory get kinds of their
+         * own (platform-dev-1); anything else newer or vendor-specific
+         * is treated as reserved, the only safe reading. */
+        if (Type == 7 || Type == 12) {
+            Type = TAAJ_MEMORY_PERSISTENT;
+        } else if (Type == 0xEFFFFFFFu) {
+            Type = TAAJ_MEMORY_SOFT_RESERVED;
+        } else if (Type < TAAJ_MEMORY_USABLE || Type > TAAJ_MEMORY_BAD) {
             Type = TAAJ_MEMORY_RESERVED;
         }
         MemoryRegions[Out].Base     = Entries[i].Base;
@@ -342,6 +353,7 @@ uint32_t prepare_long_mode(const uint8_t *BootHeader, const uint8_t *VbeModeInfo
     g_bootInfo.Version    = TAAJ_BOOT_VERSION;
     g_bootInfo.Size       = sizeof(TaajBootInfo_t);
     g_bootInfo.BootMethod = TAAJ_BOOT_BIOS;
+    g_bootInfo.MemoryMapFlags = TAAJ_MAP_KINDS;
 
     g_bootInfo.KernelPhysical = g_kernelAddress;
     g_bootInfo.KernelVirtual  = g_kernelVirtual;

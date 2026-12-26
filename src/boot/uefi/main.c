@@ -36,6 +36,7 @@
 #include "verify.h"
 #include "crashvar.h"
 #include "runtime.h"
+#include "memkind.h"
 
 #define KERNEL_PATH         L"\\kernel\\kernel.elf"
 #define LOADER_NAME         "TheTaaJBoot"   /* the kernel adds "(UEFI)" from BootMethod */
@@ -457,34 +458,7 @@ static EFI_STATUS BuildPageTables(uint64_t Gigabytes, uint64_t *Root)
 
 /* ---- the memory map -------------------------------------------------------- */
 
-/* UEFI has 16 memory types; the kernel wants the protocol's handful. */
-static uint32_t TranslateType(uint32_t EfiType)
-{
-    switch (EfiType) {
-    case EfiConventionalMemory:
-    /* Boot services memory is free once they have exited - which, when
-     * the kernel reads this map, they have. */
-    case EfiBootServicesCode:
-    case EfiBootServicesData:
-    /* This loader's own code: dead once the kernel runs. */
-    case EfiLoaderCode:
-        return TAAJ_MEMORY_USABLE;
-    /* What this loader allocated for the kernel: the kernel image, the
-     * boot info, the memory map, the page tables in use at entry. */
-    case EfiLoaderData:
-        return TAAJ_MEMORY_LOADER;
-    case EfiACPIReclaimMemory:
-        return TAAJ_MEMORY_ACPI_RECLAIMABLE;
-    case EfiACPIMemoryNVS:
-        return TAAJ_MEMORY_ACPI_NVS;
-    case EfiUnusableMemory:
-        return TAAJ_MEMORY_BAD;
-    default:
-        /* Reserved, runtime services (the firmware still uses those),
-         * MMIO, persistent memory, and anything newer than this code. */
-        return TAAJ_MEMORY_RESERVED;
-    }
-}
+/* TranslateType: memkind.h. */
 
 /* Converts the firmware's map into the protocol's: translated, sorted by
  * address, and with touching regions of the same type merged (a UEFI map
@@ -496,12 +470,17 @@ static uint32_t TranslateType(uint32_t EfiType)
  * call SetVirtualAddressMap: the firmware keeps its physical addresses).
  * At most Max; returns how many. */
 static uint32_t RuntimeRegions(const uint8_t *Map, UINTN MapSize, UINTN DescriptorSize,
-                               TaajMemoryRegion_t *Out, uint32_t Max)
+                               TaajMemoryRegion_t *Out, uint32_t Max, int *Cut)
 {
     uint32_t Count = 0;
-    for (UINTN Offset = 0; Offset + DescriptorSize <= MapSize && Count < Max; Offset += DescriptorSize) {
+    for (UINTN Offset = 0; Offset + DescriptorSize <= MapSize; Offset += DescriptorSize) {
         const EFI_MEMORY_DESCRIPTOR *D = (const EFI_MEMORY_DESCRIPTOR *)(Map + Offset);
         if (!(D->Attribute & EFI_MEMORY_RUNTIME)) continue;
+        if (Count == Max) {
+            /* More than kept: the kernel is told (platform-dev-1). */
+            if (Cut) *Cut = 1;
+            break;
+        }
         uint32_t Kind = RuntimeKind(D->Type);
         Out[Count].Base = D->PhysicalStart;
         Out[Count].Length = D->NumberOfPages * EFI_PAGE_SIZE;
@@ -522,7 +501,7 @@ static uint32_t TranslateMemoryMap(const uint8_t *Map, UINTN MapSize, UINTN Desc
         TaajMemoryRegion_t Region = {
             .Base = D->PhysicalStart,
             .Length = D->NumberOfPages * EFI_PAGE_SIZE,
-            .Type = TranslateType(D->Type),
+            .Type = TranslateType(D->Type, D->Attribute),
         };
         /* Insertion sort: the map is nearly always sorted already, which
          * makes this almost linear. */
@@ -891,7 +870,10 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     Info->MemoryMap = (uint64_t)(uintptr_t)Regions;
     Info->MemoryMapCount = TranslateMemoryMap(EfiMap, MapSize, DescriptorSize, Regions);
     Info->RuntimeRegions = (uint64_t)(uintptr_t)Runtime;
-    Info->RuntimeRegionCount = RuntimeRegions(EfiMap, MapSize, DescriptorSize, Runtime, RUNTIME_REGIONS_MAX);
+    int RuntimeCut = 0;
+    Info->RuntimeRegionCount = RuntimeRegions(EfiMap, MapSize, DescriptorSize, Runtime, RUNTIME_REGIONS_MAX, &RuntimeCut);
+    Info->MemoryMapFlags = TAAJ_MAP_KINDS | (RuntimeCut ? TAAJ_MAP_RUNTIME_CUT : 0);
+    Info->MemoryMapPadding = 0;
 
     if (g_La57Page) EnterKernelFiveLevels(Entry, (uint64_t)(uintptr_t)Info);
     EnterKernel(Root, Entry, (uint64_t)(uintptr_t)Info);

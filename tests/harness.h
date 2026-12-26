@@ -123,6 +123,7 @@ void elf_tests(const char *real_kernel);
 void longmode_tests(void);
 void crashrec_tests(void);
 void lineedit_tests(void);
+void memkind_tests(void);
 void bootdisk_tests(void);
 void relocate_tests(const char *real_kernel);
 void bootmenu_tests(void);

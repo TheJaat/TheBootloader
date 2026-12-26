@@ -154,20 +154,27 @@ static void the_memory_map_is_handed_over(void)
     entries[2] = (E820Entry_t){ .Base = 0x100000, .Length = 0x7EE0000, .Type = 1 };
     entries[3] = (E820Entry_t){ .Base = 0xFEC00000, .Length = 0x1000, .Type = 0 };  /* not a type */
     entries[4] = (E820Entry_t){ .Base = 0x100000000ULL, .Length = 0x40000000, .Type = 1 }; /* above 4 GiB */
-    entries[5] = (E820Entry_t){ .Base = 0xFED00000, .Length = 0x1000, .Type = 12 }; /* persistent memory */
+    entries[5] = (E820Entry_t){ .Base = 0xFED00000, .Length = 0x1000, .Type = 12 }; /* persistent memory, the older PRAM */
     entries[6] = (E820Entry_t){ .Base = 0x7FE0000, .Length = 0x20000, .Type = 3 };
-    set_e820(7);
+    entries[7] = (E820Entry_t){ .Base = 0x200000000ULL, .Length = 0x1000000, .Type = 7 };  /* persistent memory */
+    entries[8] = (E820Entry_t){ .Base = 0x300000000ULL, .Length = 0x1000000, .Type = 0xEFFFFFFFu }; /* soft-reserved */
+    entries[9] = (E820Entry_t){ .Base = 0x400000000ULL, .Length = 0x1000000, .Type = 13 }; /* not known */
+    set_e820(10);
     memsetb(&g_bootInfo, 0, sizeof g_bootInfo);
     FillMemoryMap(boot_header);
 
     TaajMemoryRegion_t *out = (TaajMemoryRegion_t *)(uint32_t)g_bootInfo.MemoryMap;
-    CHECK(g_bootInfo.MemoryMapCount == 6, "seven entries, the empty one dropped");
+    CHECK(g_bootInfo.MemoryMapCount == 9, "ten entries, the empty one dropped");
     CHECK(out == MemoryRegions, "the map's address, physical (a global's address in stage 2)");
     CHECK(out[0].Base == 0 && out[0].Length == 0x9FC00 && out[0].Type == TAAJ_MEMORY_USABLE, "the first, as it was");
     CHECK(out[2].Type == TAAJ_MEMORY_RESERVED, "type 0, not a type: reserved, the only safe reading");
     CHECK(out[3].Base == 0x100000000ULL && out[3].Length == 0x40000000, "memory above 4 GiB, its 64 bits kept");
-    CHECK(out[4].Type == TAAJ_MEMORY_RESERVED, "type 12, newer than the protocol: reserved");
+    CHECK(out[4].Type == TAAJ_MEMORY_PERSISTENT, "type 12: persistent, a kind of its own (platform-dev-1)");
     CHECK(out[5].Type == TAAJ_MEMORY_ACPI_RECLAIMABLE, "types 1-5 passed through");
+    CHECK(out[6].Type == TAAJ_MEMORY_PERSISTENT, "type 7: persistent");
+    CHECK(out[7].Type == TAAJ_MEMORY_SOFT_RESERVED, "0xEFFFFFFF: soft-reserved, a kind of its own");
+    CHECK(out[8].Type == TAAJ_MEMORY_RESERVED, "type 13, newer than the protocol: reserved");
+    CHECK((g_bootInfo.MemoryMapFlags & TAAJ_MAP_CUT) == 0, "all kept: not cut");
 
     for (int i = 0; i < 80; i++) {
         entries[i] = (E820Entry_t){ .Base = (uint64_t)i << 20, .Length = 0x1000, .Type = 1 };
@@ -175,6 +182,11 @@ static void the_memory_map_is_handed_over(void)
     set_e820(80);
     FillMemoryMap(boot_header);
     CHECK(g_bootInfo.MemoryMapCount == MEMORY_REGIONS_MAX, "80 entries: the first 64 kept, the table not overrun");
+    CHECK(g_bootInfo.MemoryMapFlags & TAAJ_MAP_CUT, "and the kernel told the map is cut short");
+    memsetb(&g_bootInfo, 0, sizeof g_bootInfo);
+    set_e820(MEMORY_REGIONS_MAX);
+    FillMemoryMap(boot_header);
+    CHECK(g_bootInfo.MemoryMapCount == MEMORY_REGIONS_MAX && (g_bootInfo.MemoryMapFlags & TAAJ_MAP_CUT) == 0, "exactly 64: all kept, not cut");
 }
 
 static void the_framebuffer_is_handed_over(void)
