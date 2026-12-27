@@ -1,6 +1,15 @@
 %ifndef _VESA_INC_
 %define _VESA_INC_
 
+; The biggest screen chosen when the EDID says no size of its own
+; (ui-polish-1): 2560x1600 - the desktop scales itself past 2560x1440
+; (K124). With no EDID at all: 1920x1080, the commonest monitor and VM
+; window.
+%define VESA_CAP_X 2560
+%define VESA_CAP_Y 1600
+%define VESA_NO_EDID_X 1920
+%define VESA_NO_EDID_Y 1080
+
 BITS 16
 
 ; Structure Definitions
@@ -139,29 +148,63 @@ VesaFindBestSuitableMode:
 		cmp 	al, 0x20
 		jne 	.NextEntry
 
-		; Which size (TheTaaJ K39, K124): the screen's own - its native
-		; resolution, the first detailed timing of its EDID (VesaReadEdid)
-		; - if the BIOS has a 32-bit mode of exactly that size; else
-		; 1024x768, as before. A flat panel shown any other size is
-		; blurred by its own scaler; TheTaaJ scales a screen of many
-		; pixels itself (gui::screen), sharp.
+		; Which size (TheTaaJ K39, K124, ui-polish-1): the screen's own -
+		; its native resolution, the first detailed timing of its EDID
+		; (VesaReadEdid) - if the BIOS has a 32-bit mode of exactly that
+		; size. Else the biggest mode no bigger than it either way; with
+		; no EDID (VMware's video BIOS gives none), the biggest no bigger
+		; than VESA_NO_EDID_X x Y - a VM's window or a monitor not seen
+		; is likelier that size than 1024x768, the one size chosen before
+		; (the screen in a bigger black area). A flat panel shown any
+		; size but its own is blurred by its own scaler; TheTaaJ scales a
+		; screen of many pixels itself (gui::screen), sharp.
 		mov 	ax, word [VesaModeInfo + VbeModeStruct.ResolutionX]
 		mov 	bx, word [VesaModeInfo + VbeModeStruct.ResolutionY]
 
+		; 1024x768 kept aside: the size taken if no mode is within the
+		; limits (an EDID smaller than every mode).
+		cmp 	ax, 0x0400
+		jne 	.NotLeast
+		cmp 	bx, 0x0300
+		jne 	.NotLeast
+		mov 	word [wLeastVesaMode], cx
+		.NotLeast:
+
 		cmp 	word [wEdidResX], 0
-		je 		.CheckFallback
+		je 		.NoEdid
 		cmp 	ax, word [wEdidResX]
-		jne 	.CheckFallback
+		jne 	.Within
 		cmp 	bx, word [wEdidResY]
-		jne 	.CheckFallback
+		jne 	.Within
 		mov 	word [wNativeVesaMode], cx
 		jmp 	.NextEntry
 
-		.CheckFallback:
-			cmp 	ax, 0x0400
-			jne 	.NextEntry
-			cmp 	bx, 0x0300
-			jne 	.NextEntry
+		.Within:
+			; No bigger than the screen says, nor than the cap.
+			cmp 	ax, word [wEdidResX]
+			ja 		.NextEntry
+			cmp 	bx, word [wEdidResY]
+			ja 		.NextEntry
+			cmp 	ax, VESA_CAP_X
+			ja 		.NextEntry
+			cmp 	bx, VESA_CAP_Y
+			ja 		.NextEntry
+			jmp 	.Bigger
+
+		.NoEdid:
+			cmp 	ax, VESA_NO_EDID_X
+			ja 		.NextEntry
+			cmp 	bx, VESA_NO_EDID_Y
+			ja 		.NextEntry
+
+		.Bigger:
+			; More pixels than the best so far: the best now.
+			movzx 	edx, ax
+			movzx 	edi, bx
+			imul 	edx, edi
+			cmp 	edx, dword [dBestVesaArea]
+			jbe 	.NextEntry
+			mov 	dword [dBestVesaArea], edx
 			mov 	word [wCurrentResX], ax
 			mov 	word [wCurrentResY], bx
 			mov 	word [wOptimizedVesaMode], cx
@@ -172,6 +215,18 @@ VesaFindBestSuitableMode:
 			jmp 	.cLoop
 
 	.Done:
+		; None within the limits, or only ones smaller than 1024x768 (a
+		; small EDID): 1024x768, as before ui-polish-1.
+		cmp 	dword [dBestVesaArea], 1024 * 768
+		jae 	.Native
+		cmp 	word [wLeastVesaMode], 0
+		je 		.Native
+		mov 	ax, word [wLeastVesaMode]
+		mov 	word [wOptimizedVesaMode], ax
+		mov 	word [wCurrentResX], 0x0400
+		mov 	word [wCurrentResY], 0x0300
+
+	.Native:
 		; The screen's own size, if a mode has it, wins.
 		cmp 	word [wNativeVesaMode], 0
 		je 		.Return
@@ -369,6 +424,10 @@ wCurrentResY 					dw 		0
 wEdidResX						dw 		0
 wEdidResY						dw 		0
 wNativeVesaMode					dw 		0
+; The biggest mode within the limits so far: its pixels (ui-polish-1).
+dBestVesaArea					dd 		0
+; A 1024x768 mode, the fallback (ui-polish-1).
+wLeastVesaMode					dw 		0
 EdidBlock						times 	128 db 0
 
 ; ****************************
