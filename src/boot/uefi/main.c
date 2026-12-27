@@ -288,37 +288,58 @@ static int EdidNative(const uint8_t *Edid, uint32_t Size, uint32_t *Width, uint3
     return *Width && *Height;
 }
 
+/* The biggest screen chosen when the EDID's own size has no mode
+ * (ui-polish-1): the desktop scales itself past 2560x1440 (K124). And
+ * with no EDID, when the firmware's own mode is smaller than the least
+ * the desktop is laid out for: the biggest up to 1920x1080. */
+#define CAP_WIDTH 2560
+#define CAP_HEIGHT 1600
+#define NO_EDID_WIDTH 1920
+#define NO_EDID_HEIGHT 1080
+#define LEAST_WIDTH 1024
+#define LEAST_HEIGHT 768
+
 /* The firmware's mode is often its own choice (OVMF: 1280x800), not the
  * screen's. If the screen says its size, and a mode with a framebuffer
  * has exactly that size, change to it: a flat panel shown at any other
  * size is blurred by its own scaler, and TheTaaJ scales a screen of
- * many pixels itself, sharp (K124). Otherwise the mode stays. */
+ * many pixels itself, sharp (K124). If no mode has it (ui-polish-1),
+ * the biggest no bigger than it either way (and CAP_WIDTH x
+ * CAP_HEIGHT), if that is bigger than the firmware's. With no EDID the
+ * firmware's mode stays - a VM's firmware sizes it to its window - unless
+ * it is smaller than LEAST_WIDTH x LEAST_HEIGHT: then the biggest up to
+ * NO_EDID_WIDTH x NO_EDID_HEIGHT. */
 static void ChooseNativeMode(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop)
 {
     EFI_GUID Active = EFI_EDID_ACTIVE_PROTOCOL_GUID;
     EFI_GUID Discovered = EFI_EDID_DISCOVERED_PROTOCOL_GUID;
     EFI_EDID_PROTOCOL *Edid = NULL;
-    uint32_t Width, Height;
+    uint32_t Width = 0, Height = 0;
+    int Known;
 
-    if (EFI_ERROR(BS->LocateProtocol(&Active, NULL, (void **)&Edid))
-        && EFI_ERROR(BS->LocateProtocol(&Discovered, NULL, (void **)&Edid))) {
-        return;
-    }
-    if (!EdidNative(Edid->Edid, Edid->SizeOfEdid, &Width, &Height)) {
-        return;
-    }
+    Known = !EFI_ERROR(BS->LocateProtocol(&Active, NULL, (void **)&Edid))
+        || !EFI_ERROR(BS->LocateProtocol(&Discovered, NULL, (void **)&Edid));
+    Known = Known && EdidNative(Edid->Edid, Edid->SizeOfEdid, &Width, &Height);
     EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *Now = Gop->Mode->Info;
-    if (Now->HorizontalResolution == Width && Now->VerticalResolution == Height) {
+    uint32_t NowWidth = Now->HorizontalResolution, NowHeight = Now->VerticalResolution;
+    if (Known && NowWidth == Width && NowHeight == Height) {
         return;
     }
+    if (!Known && NowWidth >= LEAST_WIDTH && NowHeight >= LEAST_HEIGHT) {
+        return;
+    }
+    uint32_t MostWidth = Known ? (Width < CAP_WIDTH ? Width : CAP_WIDTH) : NO_EDID_WIDTH;
+    uint32_t MostHeight = Known ? (Height < CAP_HEIGHT ? Height : CAP_HEIGHT) : NO_EDID_HEIGHT;
+    uint32_t Best = Gop->Mode->MaxMode, BestWidth = 0, BestHeight = 0;
+    uint64_t BestArea = (uint64_t)NowWidth * NowHeight;
     for (uint32_t Number = 0; Number < Gop->Mode->MaxMode; Number++) {
         EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *Info;
         UINTN Size;
-        if (EFI_ERROR(Gop->QueryMode(Gop, Number, &Size, &Info))) {
+        if (EFI_ERROR(Gop->QueryMode(Gop, Number, &Size, &Info)) || Info->PixelFormat == PixelBltOnly) {
             continue;
         }
-        if (Info->HorizontalResolution == Width && Info->VerticalResolution == Height
-            && Info->PixelFormat != PixelBltOnly) {
+        uint32_t W = Info->HorizontalResolution, H = Info->VerticalResolution;
+        if (Known && W == Width && H == Height) {
             if (!EFI_ERROR(Gop->SetMode(Gop, Number))) {
                 Print(L"TheTaaJ: the screen's own size, ");
                 PrintDecimal(Width);
@@ -328,6 +349,19 @@ static void ChooseNativeMode(EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop)
             }
             return;
         }
+        if (W <= MostWidth && H <= MostHeight && (uint64_t)W * H > BestArea) {
+            Best = Number;
+            BestWidth = W;
+            BestHeight = H;
+            BestArea = (uint64_t)W * H;
+        }
+    }
+    if (Best < Gop->Mode->MaxMode && !EFI_ERROR(Gop->SetMode(Gop, Best))) {
+        Print(L"TheTaaJ: the biggest screen that fits, ");
+        PrintDecimal(BestWidth);
+        Print(L"x");
+        PrintDecimal(BestHeight);
+        Print(L"\r\n");
     }
 }
 
